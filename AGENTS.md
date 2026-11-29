@@ -11,15 +11,22 @@ PyTorch autograd support, and work with `torch.compile` where practical.
 ## Repository layout
 
 - `python/orthel/`: importable `orthel` package.
+- `python/orthel/backend.py`: backend selection for any operation: which
+  devices each backend (`"torch"`, `"cpp"`) runs on, the per-device settings
+  and `dispatch` among an operation's implementations.
 - `python/orthel/transforms/`: orthogonal transforms. `dtt.py` is the public
-  API; it dispatches to the `"torch"` backend (`_torch.py`, built on
-  `torch.fft`) or the `"cpp"` backend (`_cpp.py`), selected in `backend.py`.
+  API; it lists its implementations, `"torch"` (`_torch.py`, built on
+  `torch.fft`, any device) and `"cpp"` (`_cpp.py`, CPU), and dispatches to one.
 - `cpp/`: the C++ backend, built by `CMakeLists.txt` into
   `orthel.transforms._r2r`. `module.cpp` holds the nanobind bindings;
   `cpp/cpu/` holds CPU-only code, such as the DCT/DST kernels (`r2r.hpp`,
   no FFT).
 - `python/tests/`: unit tests collected by pytest.
 - `python/tests/integration/`: grid-convergence studies not collected by pytest.
+- `benchmarks/`: timing scripts, not collected by pytest.
+  `benchmarks/transforms.py` times every transform on every backend of a
+  device (`--device`, default `cpu`) as a multiple of a memory copy on that
+  device, the performance target.
 - `pyproject.toml`: build (scikit-build-core + nanobind) and pytest
   configuration.
 - `.github/workflows/tests.yml`: CI test workflow.

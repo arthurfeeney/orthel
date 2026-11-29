@@ -1,13 +1,4 @@
-"""UniformGridSolver against a sparse direct solve built from the stencils.
-
-* Cell grid: ghost cells are eliminated. Dirichlet ``u_ghost = 2g - u_0``
-  adds ``-1`` to the diagonal and ``2g / h²`` to the lift; Neumann
-  ``u_ghost = u_0 + h q`` (outward ``q``) adds ``+1`` and ``q / h``.
-* Node grid: every node is an unknown. Dirichlet wall nodes get identity rows
-  ``u = g`` (a corner shared by two Dirichlet walls takes the later axis's
-  value); Neumann wall nodes use ``u_{-1} = u_1 + 2 h q``, which doubles the
-  inward neighbour and adds ``2 q / h`` to the lift.
-"""
+"""UniformGridSolver against a sparse direct solve built from the stencils."""
 
 import itertools
 

@@ -1,19 +1,22 @@
-"""Choosing a transform backend, and the C++ backend's internals.
+"""Which backend each transform call reaches, and the C++ backend's internals.
+
+The backend settings themselves are tested in test_backend.py.
 
 How each backend's transforms behave is tested in test_transforms.py, which
 runs once per backend (see conftest.py).
 """
 
+import orthel.backend
 import orthel.transforms.dtt as D
 import pytest
 import torch
-from orthel.transforms import _cpp, _torch
-from orthel.transforms.backend import (
+from orthel.backend import (
     available_backends,
     get_backend,
     set_backend,
     use_backend,
 )
+from orthel.transforms import _cpp, _torch
 
 needs_cpp = pytest.mark.skipif(not _cpp.AVAILABLE, reason="C++ backend not built")
 
@@ -31,11 +34,17 @@ def valid(op, n):
     return n >= 2 or not op.endswith("ct1")
 
 
+needs_mps = pytest.mark.skipif(
+    not torch.backends.mps.is_available(), reason="no MPS device"
+)
+
+
 @pytest.fixture
 def backend():
     """Overrides conftest's: these tests choose backends themselves, starting
     from the default."""
-    return None
+    yield None
+    set_backend("auto")
 
 
 @pytest.fixture
@@ -55,32 +64,29 @@ def calls(monkeypatch):
     return seen
 
 
-# Selecting a backend.
+# Backends per device.
 
 
-def test_default_backend_is_auto():
-    assert get_backend() == "auto"
+@needs_mps
+def test_auto_uses_torch_on_mps(calls):
+    D.dct2(random((2, 8)).float().to("mps"))
+    assert set(calls) == {"torch"}
 
 
-def test_torch_is_always_available():
-    assert "torch" in available_backends()
+@needs_mps
+@needs_cpp
+def test_cpp_setting_does_not_affect_mps(calls):
+    with use_backend("cpp"):
+        D.dct2(random((2, 8)).float().to("mps"))
+    assert set(calls) == {"torch"}
 
 
-def test_set_backend_changes_default():
-    try:
-        set_backend("torch")
-        assert get_backend() == "torch"
-    finally:
-        set_backend("auto")
-    assert get_backend() == "auto"
-
-
-def test_use_backend_restores_previous_on_error():
-    with pytest.raises(RuntimeError, match="boom"):
-        with use_backend("torch"):
-            assert get_backend() == "torch"
-            raise RuntimeError("boom")
-    assert get_backend() == "auto"
+@needs_mps
+@needs_cpp
+def test_explicit_cpp_rejects_mps_tensor():
+    x = random((2, 8)).float().to("mps")
+    with pytest.raises(TypeError, match="float32 or float64 CPU tensor"):
+        D.dct2(x, backend="cpp")
 
 
 @pytest.mark.parametrize("name", ["fft", "CPP", ""])
@@ -98,6 +104,7 @@ def test_unknown_backend_raises(name):
 
 def test_cpp_unavailable_raises(monkeypatch):
     monkeypatch.setattr(_cpp, "AVAILABLE", False)
+    monkeypatch.setattr(orthel.backend, "_extension_available", lambda: False)
     assert available_backends() == ("torch",)
     with pytest.raises(RuntimeError, match="not available"):
         set_backend("cpp")

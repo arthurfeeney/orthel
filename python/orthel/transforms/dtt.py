@@ -17,8 +17,8 @@ from typing import Literal, get_args
 
 import torch
 
+from ..backend import Backend, Implementation, check_backend, dispatch
 from . import _cpp, _torch
-from .backend import Backend, check_backend, get_backend
 
 # The forward transforms :func:`dtt` takes, by name.
 KINDS = tuple(f"{family}{type}" for family in ("dct", "dst") for type in range(1, 5))
@@ -54,29 +54,35 @@ __all__ = [
 ]
 
 
+# Each backend's implementation, in "auto"'s order of preference. The
+# lambdas look up their module's functions at call time.
+_IMPLEMENTATIONS = (
+    Implementation(
+        backend="cpp",
+        needs="a float32 or float64 CPU tensor",
+        apply=lambda x, op, dim: _cpp.r2r(x, dim, op, False),
+        supports=lambda x, op, dim: _cpp.supports(x),
+        is_fast=lambda x, op, dim: _cpp.is_fast(op, x, dim),
+    ),
+    Implementation(
+        backend="torch",
+        needs="a tensor torch.fft supports",
+        apply=lambda x, op, dim: getattr(_torch, op)(x, dim),
+    ),
+)
+
+
 def _apply(op: str, x: torch.Tensor, dim: int, backend: Backend | None):
     dim = _torch._normalize_dim(x, dim)
     if op in ("dct1", "idct1") and x.shape[dim] < 2:
         raise ValueError(
             f"dct1 needs at least 2 points along dim {dim}, got {x.shape[dim]}"
         )
-    name = get_backend() if backend is None else check_backend(backend)
+    if backend is not None:
+        check_backend(backend)
     if x.shape[dim] == 0:  # torch.fft rejects empty transforms
         return x.clone()
-    if name == "auto":
-        use_cpp = _cpp.AVAILABLE and _cpp.supports(x) and _cpp.is_fast(op, x, dim)
-    elif name == "cpp":
-        if not _cpp.supports(x):
-            raise TypeError(
-                "the cpp backend needs a float32 or float64 CPU tensor, got "
-                f"{x.dtype} on {x.device}"
-            )
-        use_cpp = True
-    else:
-        use_cpp = False
-    if use_cpp:
-        return _cpp.r2r(x, dim, op, False)
-    return getattr(_torch, op)(x, dim)
+    return dispatch(_IMPLEMENTATIONS, x, op, dim, backend=backend)
 
 
 def dct1(
@@ -328,7 +334,7 @@ def dct(
             and ``"ortho"`` makes it orthonormal. An inverse uses the same
             ``norm`` as the transform it inverts.
         backend: The backend for this call. ``None`` uses the global one (see
-            :func:`orthel.transforms.backend.get_backend`).
+            :func:`orthel.backend.get_backend`).
 
     Returns:
         The transform of ``x``, with its shape and dtype. With no dimensions to
@@ -369,7 +375,7 @@ def idct(
             and ``"ortho"`` makes it orthonormal. An inverse uses the same
             ``norm`` as the transform it inverts.
         backend: The backend for this call. ``None`` uses the global one (see
-            :func:`orthel.transforms.backend.get_backend`).
+            :func:`orthel.backend.get_backend`).
 
     Returns:
         The transform of ``x``, with its shape and dtype. With no dimensions to
@@ -411,7 +417,7 @@ def dst(
             and ``"ortho"`` makes it orthonormal. An inverse uses the same
             ``norm`` as the transform it inverts.
         backend: The backend for this call. ``None`` uses the global one (see
-            :func:`orthel.transforms.backend.get_backend`).
+            :func:`orthel.backend.get_backend`).
 
     Returns:
         The transform of ``x``, with its shape and dtype. With no dimensions to
@@ -452,7 +458,7 @@ def idst(
             and ``"ortho"`` makes it orthonormal. An inverse uses the same
             ``norm`` as the transform it inverts.
         backend: The backend for this call. ``None`` uses the global one (see
-            :func:`orthel.transforms.backend.get_backend`).
+            :func:`orthel.backend.get_backend`).
 
     Returns:
         The transform of ``x``, with its shape and dtype. With no dimensions to
@@ -505,7 +511,7 @@ def dtt(
             and ``"ortho"`` makes it orthonormal. An inverse uses the same
             ``norm`` as the transform it inverts.
         backend: The backend for this call. ``None`` uses the global one (see
-            :func:`orthel.transforms.backend.get_backend`).
+            :func:`orthel.backend.get_backend`).
 
     Returns:
         The transform of ``x``, with its shape and dtype. With no dimensions to
@@ -547,7 +553,7 @@ def idtt(
             and ``"ortho"`` makes it orthonormal. An inverse uses the same
             ``norm`` as the transform it inverts.
         backend: The backend for this call. ``None`` uses the global one (see
-            :func:`orthel.transforms.backend.get_backend`).
+            :func:`orthel.backend.get_backend`).
 
     Returns:
         The transform of ``x``, with its shape and dtype. With no dimensions to
