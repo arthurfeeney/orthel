@@ -52,9 +52,9 @@ def calls(monkeypatch):
     """Record which backend each transform call reaches."""
     seen = []
     if _cpp.AVAILABLE:
-        cpp = _cpp.r2r
+        cpp = _cpp.dtt
         monkeypatch.setattr(
-            _cpp, "r2r", lambda *a: seen.append("cpp") or cpp(*a), raising=True
+            _cpp, "dtt", lambda *a: seen.append("cpp") or cpp(*a), raising=True
         )
     for op in OPS:
         impl = getattr(_torch, op)
@@ -212,7 +212,7 @@ def test_max_direct_size_is_odd_part_for_type_2_and_4():
 def test_max_direct_size_matches_cpp_plans():
     for op in OPS:
         for n in range(2 if op.endswith("ct1") else 1, 300):
-            assert _cpp.max_direct_size(op, n) == _cpp._r2r.max_direct_size(op, n)
+            assert _cpp.max_direct_size(op, n) == _cpp._dtt.max_direct_size(op, n)
 
 
 # The C++ backend against the torch backend, including slow odd sizes.
@@ -250,12 +250,12 @@ def test_cpp_transpose_is_matrix_transpose(op, n):
         pytest.skip("DCT-I needs at least 2 points")
     eye = torch.eye(n, dtype=torch.float64)
     matrix = getattr(D, op)(eye, 0, backend="torch")
-    assert torch.allclose(_cpp.r2r(eye, 0, op, True), matrix.T, rtol=0, atol=1e-13)
+    assert torch.allclose(_cpp.dtt(eye, 0, op, True), matrix.T, rtol=0, atol=1e-13)
 
 
 @needs_cpp
 @pytest.mark.parametrize("op", ["dct1", "dst2", "idct3", "dst4"])
 def test_cpp_op_passes_opcheck(op):
     x = random((3, 8), requires_grad=True)
-    torch.library.opcheck(_cpp.r2r, (x, 1, op, False))
-    torch.library.opcheck(_cpp.r2r, (x, 0, op, True))
+    torch.library.opcheck(_cpp.dtt, (x, 1, op, False))
+    torch.library.opcheck(_cpp.dtt, (x, 0, op, True))

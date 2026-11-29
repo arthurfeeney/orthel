@@ -1,6 +1,6 @@
 """The ``"cpp"`` backend: orthel's C++ kernels as a ``torch.library`` op.
 
-The op ``orthel::r2r`` applies a named transform, or its transpose, along one
+The op ``orthel::dtt`` applies a named transform, or its transpose, along one
 dimension. Autograd uses the transpose (every transform is linear), and the
 fake implementation lets ``torch.compile`` trace through it.
 """
@@ -10,11 +10,11 @@ from __future__ import annotations
 import torch
 
 try:
-    from . import _r2r
+    from . import _dtt
 except ImportError:  # installed without the extension
-    _r2r = None
+    _dtt = None
 
-AVAILABLE = _r2r is not None
+AVAILABLE = _dtt is not None
 DTYPES = (torch.float32, torch.float64)
 
 # Odd lengths left after halving are summed directly in O(m^2). Above this
@@ -35,7 +35,7 @@ _KERNELS = {
 def max_direct_size(op: str, n: int) -> int:
     """Largest direct sum the C++ plan for ``op`` on ``n`` points uses.
 
-    Mirrors the splits in ``cpp/cpu/r2r.hpp`` in plain Python, so that choosing a
+    Mirrors the splits in ``cpp/cpu/dtt.hpp`` in plain Python, so that choosing a
     backend does not call into the extension (and ``torch.compile`` can trace
     it).
     """
@@ -63,15 +63,15 @@ def is_fast(op: str, x: torch.Tensor, dim: int) -> bool:
 
 if AVAILABLE:
 
-    @torch.library.custom_op("orthel::r2r", mutates_args=())
-    def r2r(x: torch.Tensor, dim: int, op: str, transpose: bool) -> torch.Tensor:
+    @torch.library.custom_op("orthel::dtt", mutates_args=())
+    def dtt(x: torch.Tensor, dim: int, op: str, transpose: bool) -> torch.Tensor:
         """Transform ``op`` (or its transpose) of ``x`` along ``dim >= 0``."""
         x = x.contiguous()
         out = torch.empty_like(x)
-        _r2r.r2r(x, out, dim, op, transpose, torch.get_num_threads())
+        _dtt.dtt(x, out, dim, op, transpose, torch.get_num_threads())
         return out
 
-    @r2r.register_fake
+    @dtt.register_fake
     def _(x: torch.Tensor, dim: int, op: str, transpose: bool) -> torch.Tensor:
         return torch.empty(x.shape, dtype=x.dtype, device=x.device)
 
@@ -79,6 +79,6 @@ if AVAILABLE:
         _, ctx.dim, ctx.op, ctx.transpose = inputs
 
     def _backward(ctx, grad: torch.Tensor):
-        return r2r(grad, ctx.dim, ctx.op, not ctx.transpose), None, None, None
+        return dtt(grad, ctx.dim, ctx.op, not ctx.transpose), None, None, None
 
-    r2r.register_autograd(_backward, setup_context=_setup_context)
+    dtt.register_autograd(_backward, setup_context=_setup_context)

@@ -1,4 +1,4 @@
-// Python bindings for the C++ DCT/DST backend (orthel.transforms._r2r).
+// Python bindings for the C++ DCT/DST backend (orthel.transforms._dtt).
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "cpu/r2r.hpp"
+#include "cpu/dtt.hpp"
 
 namespace nb = nanobind;
 
@@ -16,7 +16,7 @@ namespace {
 
 using Array = nb::ndarray<nb::c_contig, nb::device::cpu>;
 
-void r2r(const Array& in, Array& out, int axis, const std::string& op,
+void dtt(const Array& in, Array& out, int axis, const std::string& op,
          bool transpose, int nthreads) {
   if (in.ndim() != out.ndim())
     throw std::invalid_argument("input and output must have the same shape");
@@ -56,9 +56,9 @@ std::size_t max_direct_size(const std::string& op, std::size_t n) {
 
 }  // namespace
 
-NB_MODULE(_r2r, m) {
+NB_MODULE(_dtt, m) {
   m.doc() = "Fast DCT/DST kernels without an FFT.";
-  m.def("r2r", &r2r, nb::arg("input"), nb::arg("output"), nb::arg("axis"),
+  m.def("dtt", &dtt, nb::arg("input"), nb::arg("output"), nb::arg("axis"),
         nb::arg("op"), nb::arg("transpose"), nb::arg("nthreads"),
         "Apply transform `op` (or its transpose) along `axis` into `output`.");
   m.def("max_direct_size", &max_direct_size, nb::arg("op"), nb::arg("n"),

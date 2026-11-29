@@ -31,7 +31,7 @@ _NAMES = get_args(Backend)
 def _extension_available() -> bool:
     """Whether orthel was installed with its C++ extension."""
     try:
-        from .transforms import _r2r  # noqa: F401
+        from .transforms import _dtt  # noqa: F401
     except ImportError:
         return False
     return True

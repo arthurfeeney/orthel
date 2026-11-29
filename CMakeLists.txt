@@ -15,8 +15,8 @@ find_package(nanobind CONFIG REQUIRED)
 
 find_package(Threads REQUIRED)
 
-nanobind_add_module(_r2r NB_STATIC cpp/module.cpp)
-target_include_directories(_r2r PRIVATE cpp)
-target_link_libraries(_r2r PRIVATE Threads::Threads)
+nanobind_add_module(_dtt NB_STATIC cpp/module.cpp)
+target_include_directories(_dtt PRIVATE cpp)
+target_link_libraries(_dtt PRIVATE Threads::Threads)
 
-install(TARGETS _r2r LIBRARY DESTINATION orthel/transforms)
+install(TARGETS _dtt LIBRARY DESTINATION orthel/transforms)

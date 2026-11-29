@@ -60,7 +60,7 @@ _IMPLEMENTATIONS = (
     Implementation(
         backend="cpp",
         needs="a float32 or float64 CPU tensor",
-        apply=lambda x, op, dim: _cpp.r2r(x, dim, op, False),
+        apply=lambda x, op, dim: _cpp.dtt(x, dim, op, False),
         supports=lambda x, op, dim: _cpp.supports(x),
         is_fast=lambda x, op, dim: _cpp.is_fast(op, x, dim),
     ),
