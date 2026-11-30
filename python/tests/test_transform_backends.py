@@ -300,3 +300,49 @@ def test_forked_child_can_use_the_thread_pool():
     with multiprocessing.get_context("fork").Pool(1) as pool:
         actual = pool.apply_async(_dct2_in_child, (x,)).get(timeout=60)
     assert torch.equal(actual, expected)
+
+
+# Strided tensors in the C++ op and its binding.
+
+
+@needs_cpp
+def test_cpp_output_keeps_a_dense_input_layout():
+    x = random((6, 7, 8)).permute(2, 0, 1)
+    out = _cpp.dtt(x, 1, "dct2", False)
+    assert out.stride() == x.stride()  # neither side was copied
+    assert torch.allclose(out, D.dct2(x.contiguous(), 1, backend="torch"))
+
+
+@needs_cpp
+def test_cpp_binding_writes_through_output_strides():
+    x = random((6, 8))
+    out = torch.full((8, 6), float("nan"), dtype=torch.float64).t()
+    _cpp._dtt.dtt(x, out, 1, "dst2", False, 1)
+    assert torch.allclose(out, D.dst2(x, 1, backend="torch"))
+
+
+@needs_cpp
+def test_cpp_binding_rejects_overlapping_output():
+    x = random((4, 8))
+    out = torch.empty(8, dtype=torch.float64).expand(4, 8)
+    with pytest.raises(ValueError, match="must not share memory"):
+        _cpp._dtt.dtt(x, out, 1, "dct2", False, 1)
+
+
+@needs_cpp
+def test_cpp_binding_rejects_mismatched_output():
+    x = random((4, 8))
+    with pytest.raises(ValueError, match="same shape"):
+        _cpp._dtt.dtt(x, torch.empty(4, 9, dtype=torch.float64), 1, "dct2", False, 1)
+    with pytest.raises(ValueError, match="same dtype"):
+        _cpp._dtt.dtt(x, torch.empty(4, 8, dtype=torch.float32), 1, "dct2", False, 1)
+
+
+@needs_cpp
+@pytest.mark.parametrize("op", ["dct1", "dst2", "idct3", "dst4"])
+def test_cpp_op_passes_opcheck_on_strided_inputs(op):
+    base = random((8, 5, 6))
+    for x in (base.permute(2, 0, 1), base[::2, :, 1:]):
+        x = x.detach().requires_grad_()
+        torch.library.opcheck(_cpp.dtt, (x, 1, op, False))
+        torch.library.opcheck(_cpp.dtt, (x, 0, op, True))

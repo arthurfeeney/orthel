@@ -65,15 +65,18 @@ if AVAILABLE:
 
     @torch.library.custom_op("orthel::dtt", mutates_args=())
     def dtt(x: torch.Tensor, dim: int, op: str, transpose: bool) -> torch.Tensor:
-        """Transform ``op`` (or its transpose) of ``x`` along ``dim >= 0``."""
-        x = x.contiguous()
+        """Transform ``op`` (or its transpose) of ``x`` along ``dim >= 0``.
+
+        ``x`` may have any strides; the output has the same layout when
+        ``x``'s is dense (as ``torch.empty_like``), so neither is copied.
+        """
         out = torch.empty_like(x)
         _dtt.dtt(x, out, dim, op, transpose, torch.get_num_threads())
         return out
 
     @dtt.register_fake
     def _(x: torch.Tensor, dim: int, op: str, transpose: bool) -> torch.Tensor:
-        return torch.empty(x.shape, dtype=x.dtype, device=x.device)
+        return torch.empty_like(x)
 
     def _setup_context(ctx, inputs, output) -> None:
         _, ctx.dim, ctx.op, ctx.transpose = inputs

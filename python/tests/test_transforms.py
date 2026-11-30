@@ -694,3 +694,51 @@ def test_norm_compiles_without_graph_breaks():
     torch._dynamo.reset()
     compiled = torch.compile(fn, fullgraph=True, backend="eager")
     assert_close_to(compiled(x), fn(x))
+
+
+# Strided inputs: every layout, along every dimension.
+
+
+def _layouts():
+    base = random((10, 12, 9), torch.float64, seed=3)
+    return {
+        "transposed": base.transpose(0, 2),
+        "permuted": base.permute(1, 2, 0),
+        "step-slice": base[:, ::2, 1::2],
+        "offset-slice": base[2:, 3:, 1:],
+        "broadcast": random((1, 12, 1), torch.float64).expand(10, 12, 9),
+    }
+
+
+@pytest.mark.parametrize("layout", list(_layouts()))
+@pytest.mark.parametrize("dim", [0, 1, 2])
+@pytest.mark.parametrize("name", TRANSFORMS)
+def test_strided_input_matches_scipy(name, dim, layout):
+    forward, inverse, scipy_fn, scipy_inverse, kind = TRANSFORMS[name]
+    x = _layouts()[layout]
+    _skip_undefined(name, x.shape[dim])
+    ref = x.contiguous().numpy()
+
+    expected = torch.from_numpy(scipy_fn(ref, type=kind, axis=dim))
+    expected_inverse = torch.from_numpy(scipy_inverse(ref, type=kind, axis=dim))
+
+    assert_close_to(forward(x, dim).movedim(dim, -1), expected.movedim(dim, -1))
+    assert_close_to(inverse(x, dim).movedim(dim, -1), expected_inverse.movedim(dim, -1))
+
+
+@pytest.mark.parametrize("layout", ["transposed", "step-slice"])
+def test_strided_input_gradcheck(layout):
+    x = _layouts()[layout].detach().requires_grad_()
+
+    assert torch.autograd.gradcheck(lambda t: dct2(t, 1), (x,))
+    assert torch.autograd.gradcheck(lambda t: dtt(t, ("dst1", "dct4"), (0, 2)), (x,))
+
+
+def test_broadcast_input_gradcheck():
+    # gradcheck cannot perturb a stride-0 input, so expand inside the function.
+    small = random((1, 12, 1), torch.float64).requires_grad_()
+
+    def fn(t):
+        return dtt(t.expand(10, 12, 9), ("dct2", "dst1"), (0, 2))
+
+    assert torch.autograd.gradcheck(fn, (small,))

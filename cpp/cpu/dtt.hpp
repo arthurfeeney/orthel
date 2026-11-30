@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -456,12 +457,33 @@ inline Recipe recipe(const std::string& op, std::int64_t n, bool transpose) {
   return r;
 }
 
-// Apply `r` along the middle axis of a C-contiguous (outer, n, inner) array.
+// Apply `r` along dimension `axis` of an ndim-dimensional array of the given
+// shape, reading `in` and writing `out` through their own strides (counted
+// in elements). The input may have any strides, including 0 for broadcast
+// dimensions; the output must not overlap itself or the input.
 template <class T>
-void transform(const T* in, T* out, std::int64_t outer, std::int64_t n,
-               std::int64_t inner, const Recipe& r, std::int64_t nthreads) {
+void transform(const T* in, const std::int64_t* in_strides, T* out,
+               const std::int64_t* out_strides, const std::int64_t* shape,
+               std::int64_t ndim, std::int64_t axis, const Recipe& r,
+               std::int64_t nthreads) {
   using V = detail::Vec<T>;
-  const std::int64_t lines = outer * inner;
+  if (axis < 0 || axis >= ndim) throw std::invalid_argument("axis out of range");
+  const std::int64_t n = shape[axis];
+  const std::int64_t in_step = in_strides[axis], out_step = out_strides[axis];
+
+  // The other dimensions, last varying fastest, ordered by decreasing input
+  // stride so that a block's lanes are close in memory for any layout. For
+  // a C-contiguous input this is the natural order.
+  std::vector<std::int64_t> dims;
+  std::int64_t lines = 1;
+  for (std::int64_t d = 0; d < ndim; ++d) {
+    if (d == axis) continue;
+    dims.push_back(d);
+    lines *= shape[d];
+  }
+  std::stable_sort(dims.begin(), dims.end(), [&](std::int64_t a, std::int64_t b) {
+    return std::abs(in_strides[a]) > std::abs(in_strides[b]);
+  });
   if (n == 0 || lines == 0) return;
   if (r.kernel == Kernel::Dct1 && n < 2)
     throw std::invalid_argument("dct1 needs at least 2 points");
@@ -483,24 +505,32 @@ void transform(const T* in, T* out, std::int64_t outer, std::int64_t n,
     std::vector<V> buffer(static_cast<std::size_t>(n + plan->work));
     V* x = buffer.data();
     V* w = x + n;
-    std::int64_t base[kLanes];
+    std::int64_t in_base[kLanes], out_base[kLanes];
     for (std::int64_t block = first; block < last; ++block) {
       const std::int64_t count = std::min(kLanes, lines - block * kLanes);
+      // Where each lane's line starts: its index over the other dimensions.
       for (std::int64_t l = 0; l < count; ++l) {
-        const std::int64_t t = block * kLanes + l;
-        base[l] = (t / inner) * n * inner + t % inner;
+        std::int64_t t = block * kLanes + l, i = 0, o = 0;
+        for (auto d = dims.rbegin(); d != dims.rend(); ++d) {
+          const std::int64_t index = t % shape[*d];
+          t /= shape[*d];
+          i += index * in_strides[*d];
+          o += index * out_strides[*d];
+        }
+        in_base[l] = i;
+        out_base[l] = o;
       }
       for (std::int64_t j = 0; j < n; ++j) {
-        const std::int64_t src = (r.load_flip ? n - 1 - j : j) * inner;
+        const std::int64_t src = (r.load_flip ? n - 1 - j : j) * in_step;
         for (std::int64_t l = 0; l < count; ++l)
-          x[j][l] = load[j] * in[base[l] + src];
+          x[j][l] = load[j] * in[in_base[l] + src];
         for (std::int64_t l = count; l < kLanes; ++l) x[j][l] = T(0);
       }
       detail::run(*plan, x, w);
       for (std::int64_t j = 0; j < n; ++j) {
-        const std::int64_t dst = (r.store_flip ? n - 1 - j : j) * inner;
+        const std::int64_t dst = (r.store_flip ? n - 1 - j : j) * out_step;
         for (std::int64_t l = 0; l < count; ++l)
-          out[base[l] + dst] = store[j] * x[j][l];
+          out[out_base[l] + dst] = store[j] * x[j][l];
       }
     }
   };
