@@ -26,7 +26,10 @@ PyTorch autograd support, and work with `torch.compile` where practical.
 - `benchmarks/`: timing scripts, not collected by pytest.
   `benchmarks/transforms.py` times every transform on every backend of a
   device (`--device`, default `cpu`) as a multiple of a memory copy on that
-  device, the performance target.
+  device, the performance target. `benchmarks/timers.py` holds the timing
+  functions, one per device type, since each needs its own method: a wall
+  clock on the CPU, and synchronised `torch.mps.Event`s on MPS. They do not
+  use `torch.utils.benchmark`.
 - `pyproject.toml`: build (scikit-build-core + nanobind) and pytest
   configuration.
 - `.github/workflows/tests.yml`: CI test workflow.
