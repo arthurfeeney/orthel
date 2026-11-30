@@ -48,9 +48,9 @@ namespace orthel {
 
 enum class Kernel { Dct1, Dst1, Dct2, Idct2, Dct4 };
 
-constexpr std::size_t kLanes = 8;
+constexpr std::int64_t kLanes = 8;
 // Direct sums keep an n x n table up to this size and recompute entries above.
-constexpr std::size_t kMaxTable = 256;
+constexpr std::int64_t kMaxTable = 256;
 
 namespace detail {
 
@@ -60,11 +60,13 @@ template <class T>
 struct VecOf;
 template <>
 struct VecOf<float> {
-  typedef float type __attribute__((vector_size(kLanes * sizeof(float))));
+  typedef float type
+      __attribute__((vector_size(std::size_t{kLanes} * sizeof(float))));
 };
 template <>
 struct VecOf<double> {
-  typedef double type __attribute__((vector_size(kLanes * sizeof(double))));
+  typedef double type
+      __attribute__((vector_size(std::size_t{kLanes} * sizeof(double))));
 };
 template <class T>
 using Vec = typename VecOf<T>::type;
@@ -72,19 +74,19 @@ using Vec = typename VecOf<T>::type;
 template <class T>
 struct Vec {
   T v[kLanes];
-  T& operator[](std::size_t l) { return v[l]; }
-  const T& operator[](std::size_t l) const { return v[l]; }
+  T& operator[](std::int64_t l) { return v[l]; }
+  const T& operator[](std::int64_t l) const { return v[l]; }
 #define ORTHEL_VEC_OP(op)                                                  \
   friend Vec operator op(Vec a, const Vec& b) {                            \
-    for (std::size_t l = 0; l < kLanes; ++l) a.v[l] op## = b.v[l];         \
+    for (std::int64_t l = 0; l < kLanes; ++l) a.v[l] op## = b.v[l];         \
     return a;                                                              \
   }                                                                        \
   friend Vec operator op(Vec a, T b) {                                     \
-    for (std::size_t l = 0; l < kLanes; ++l) a.v[l] op## = b;              \
+    for (std::int64_t l = 0; l < kLanes; ++l) a.v[l] op## = b;              \
     return a;                                                              \
   }                                                                        \
   friend Vec operator op(T a, Vec b) {                                     \
-    for (std::size_t l = 0; l < kLanes; ++l) b.v[l] = a op b.v[l];         \
+    for (std::int64_t l = 0; l < kLanes; ++l) b.v[l] = a op b.v[l];         \
     return b;                                                              \
   }
   ORTHEL_VEC_OP(+)
@@ -92,7 +94,7 @@ struct Vec {
   ORTHEL_VEC_OP(*)
 #undef ORTHEL_VEC_OP
   friend Vec operator-(Vec a) {
-    for (std::size_t l = 0; l < kLanes; ++l) a.v[l] = -a.v[l];
+    for (std::int64_t l = 0; l < kLanes; ++l) a.v[l] = -a.v[l];
     return a;
   }
 };
@@ -130,7 +132,7 @@ inline double entry(Kernel kind, std::int64_t n, std::int64_t row,
 }
 
 // Whether a kernel of length n splits in half, as described above.
-inline bool splits(Kernel kind, std::size_t n) {
+inline bool splits(Kernel kind, std::int64_t n) {
   switch (kind) {
     case Kernel::Dct2:
     case Kernel::Idct2:
@@ -149,22 +151,22 @@ inline bool splits(Kernel kind, std::size_t n) {
 template <class T>
 struct Plan {
   Kernel kind;
-  std::size_t n = 0;
+  std::int64_t n = 0;
   bool direct = false;
   std::vector<T> table;   // direct: n x n, empty when n > kMaxTable
   std::vector<T> cs, sn;  // dct4: the rotation by pi (2j+1) / 4n
   std::shared_ptr<const Plan> a, b;
-  std::size_t work = 0;        // scratch vectors needed by run()
-  std::size_t max_direct = 0;  // largest direct sum in the tree
+  std::int64_t work = 0;        // scratch vectors needed by run()
+  std::int64_t max_direct = 0;  // largest direct sum in the tree
 };
 
 template <class T>
-std::shared_ptr<const Plan<T>> get_plan(Kernel kind, std::size_t n);
+std::shared_ptr<const Plan<T>> get_plan(Kernel kind, std::int64_t n);
 
 namespace detail {
 
 template <class T>
-std::shared_ptr<const Plan<T>> build_plan(Kernel kind, std::size_t n) {
+std::shared_ptr<const Plan<T>> build_plan(Kernel kind, std::int64_t n) {
   auto p = std::make_shared<Plan<T>>();
   p->kind = kind;
   p->n = n;
@@ -173,9 +175,9 @@ std::shared_ptr<const Plan<T>> build_plan(Kernel kind, std::size_t n) {
     p->work = n;
     p->max_direct = n;
     if (n <= kMaxTable) {
-      p->table.resize(n * n);
-      for (std::size_t r = 0; r < n; ++r)
-        for (std::size_t c = 0; c < n; ++c)
+      p->table.resize(static_cast<std::size_t>(n * n));
+      for (std::int64_t r = 0; r < n; ++r)
+        for (std::int64_t c = 0; c < n; ++c)
           p->table[r * n + c] = static_cast<T>(entry(kind, n, r, c));
     }
     return p;
@@ -190,11 +192,11 @@ std::shared_ptr<const Plan<T>> build_plan(Kernel kind, std::size_t n) {
       p->b = get_plan<T>(Kernel::Dct4, n / 2);
       break;
     case Kernel::Dct4: {
-      std::size_t m = n / 2;
+      std::int64_t m = n / 2;
       p->a = get_plan<T>(Kernel::Dct2, m);
-      p->cs.resize(m);
-      p->sn.resize(m);
-      for (std::size_t j = 0; j < m; ++j) {
+      p->cs.resize(static_cast<std::size_t>(m));
+      p->sn.resize(static_cast<std::size_t>(m));
+      for (std::int64_t j = 0; j < m; ++j) {
         p->cs[j] = static_cast<T>(cos_pi(2 * j + 1, 4 * n));
         p->sn[j] = static_cast<T>(sin_pi(2 * j + 1, 4 * n));
       }
@@ -209,7 +211,7 @@ std::shared_ptr<const Plan<T>> build_plan(Kernel kind, std::size_t n) {
       p->b = get_plan<T>(Kernel::Idct2, (n + 1) / 2);
       break;
   }
-  std::size_t child_work = p->a->work;
+  std::int64_t child_work = p->a->work;
   p->max_direct = p->a->max_direct;
   if (p->b) {
     child_work = std::max(child_work, p->b->work);
@@ -225,15 +227,15 @@ void run(const Plan<T>& p, Vec<T>* x, Vec<T>* w);
 
 template <class T>
 void run_direct(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
-  const std::size_t n = p.n;
+  const std::int64_t n = p.n;
   if (n == 1) {
     x[0] = p.table[0] * x[0];
     return;
   }
   std::copy(x, x + n, w);
-  for (std::size_t r = 0; r < n; ++r) {
+  for (std::int64_t r = 0; r < n; ++r) {
     Vec<T> acc = T(0) * w[0];
-    for (std::size_t c = 0; c < n; ++c) {
+    for (std::int64_t c = 0; c < n; ++c) {
       const T m = p.table.empty() ? static_cast<T>(entry(p.kind, n, r, c))
                                   : p.table[r * n + c];
       acc = acc + m * w[c];
@@ -244,16 +246,16 @@ void run_direct(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
 
 template <class T>
 void run_dct2(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
-  const std::size_t n = p.n, m = n / 2;
+  const std::int64_t n = p.n, m = n / 2;
   Vec<T>* u = w;
   Vec<T>* v = w + m;
-  for (std::size_t j = 0; j < m; ++j) {
+  for (std::int64_t j = 0; j < m; ++j) {
     u[j] = x[j] + x[n - 1 - j];
     v[j] = x[j] - x[n - 1 - j];
   }
   run(*p.a, u, w + n);
   run(*p.b, v, w + n);
-  for (std::size_t q = 0; q < m; ++q) {
+  for (std::int64_t q = 0; q < m; ++q) {
     x[2 * q] = u[q];
     x[2 * q + 1] = v[q];
   }
@@ -261,10 +263,10 @@ void run_dct2(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
 
 template <class T>
 void run_idct2(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
-  const std::size_t n = p.n, m = n / 2;
+  const std::int64_t n = p.n, m = n / 2;
   Vec<T>* u = w;
   Vec<T>* v = w + m;
-  for (std::size_t q = 0; q < m; ++q) {
+  for (std::int64_t q = 0; q < m; ++q) {
     u[q] = x[2 * q];
     v[q] = x[2 * q + 1];
   }
@@ -273,7 +275,7 @@ void run_idct2(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
   // x_j = (u_j + v_j) / 2 and x_{n-1-j} = (u_j - v_j) / 2, with
   // v = (2 / m) dct4(odd outputs).
   const T half = T(0.5), s = T(1) / static_cast<T>(m);
-  for (std::size_t j = 0; j < m; ++j) {
+  for (std::int64_t j = 0; j < m; ++j) {
     x[j] = half * u[j] + s * v[j];
     x[n - 1 - j] = half * u[j] - s * v[j];
   }
@@ -281,10 +283,10 @@ void run_idct2(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
 
 template <class T>
 void run_dct4(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
-  const std::size_t n = p.n, m = n / 2;
+  const std::int64_t n = p.n, m = n / 2;
   Vec<T>* a = w;
   Vec<T>* b = w + m;
-  for (std::size_t j = 0; j < m; ++j) {
+  for (std::int64_t j = 0; j < m; ++j) {
     const T c = p.cs[j], s = p.sn[j];
     // b is negated on odd rows so that dct2(b) gives the DST-II, reversed.
     const T sign = (j % 2) ? T(-1) : T(1);
@@ -298,7 +300,7 @@ void run_dct4(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
   // where C_m = 0 and D_m = 0 stand for the missing terms at q = 0.
   x[0] = a[0];
   x[n - 1] = -b[0];
-  for (std::size_t q = 1; q < m; ++q) {
+  for (std::int64_t q = 1; q < m; ++q) {
     x[2 * q] = a[q] + b[m - q];
     x[n - 1 - 2 * q] = a[m - q] - b[q];
   }
@@ -308,10 +310,10 @@ template <class T>
 void run_dct1(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
   // n = N + 1 with N = 2m. Even outputs: dct1(m+1) of u; odd outputs:
   // DCT-III(m) of v, which is (m / 2) idct2(m).
-  const std::size_t n = p.n, N = n - 1, m = N / 2;
+  const std::int64_t n = p.n, N = n - 1, m = N / 2;
   Vec<T>* u = w;
   Vec<T>* v = w + m + 1;
-  for (std::size_t j = 0; j < m; ++j) {
+  for (std::int64_t j = 0; j < m; ++j) {
     u[j] = x[j] + x[N - j];
     v[j] = x[j] - x[N - j];
   }
@@ -319,8 +321,8 @@ void run_dct1(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
   run(*p.a, u, w + n);
   run(*p.b, v, w + n);
   const T h = static_cast<T>(m) / T(2);
-  for (std::size_t q = 0; q <= m; ++q) x[2 * q] = u[q];
-  for (std::size_t q = 0; q < m; ++q) x[2 * q + 1] = h * v[q];
+  for (std::int64_t q = 0; q <= m; ++q) x[2 * q] = u[q];
+  for (std::int64_t q = 0; q < m; ++q) x[2 * q + 1] = h * v[q];
 }
 
 template <class T>
@@ -328,16 +330,16 @@ void run_dst1(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
   // n = N - 1 with N = 2m. Odd outputs: dst1(m-1) of r; even outputs:
   // DST-III(m) of the symmetric part, computed as alternating signs times
   // (m / 2) idct2(m) of that part reversed, f.
-  const std::size_t n = p.n, m = (n + 1) / 2;
+  const std::int64_t n = p.n, m = (n + 1) / 2;
   Vec<T>* f = w;
   Vec<T>* r = w + m;
-  for (std::size_t i = 0; i < m; ++i) f[i] = x[m - 1 - i] + x[m - 1 + i];
-  for (std::size_t t = 0; t + 1 < m; ++t) r[t] = x[t] - x[n - 1 - t];
+  for (std::int64_t i = 0; i < m; ++i) f[i] = x[m - 1 - i] + x[m - 1 + i];
+  for (std::int64_t t = 0; t < m - 1; ++t) r[t] = x[t] - x[n - 1 - t];
   run(*p.b, f, w + n);
   run(*p.a, r, w + n);
   const T h = static_cast<T>(m) / T(2);
-  for (std::size_t q = 0; q < m; ++q) x[2 * q] = ((q % 2) ? -h : h) * f[q];
-  for (std::size_t q = 0; q + 1 < m; ++q) x[2 * q + 1] = r[q];
+  for (std::int64_t q = 0; q < m; ++q) x[2 * q] = ((q % 2) ? -h : h) * f[q];
+  for (std::int64_t q = 0; q < m - 1; ++q) x[2 * q + 1] = r[q];
 }
 
 template <class T>
@@ -361,9 +363,9 @@ void run(const Plan<T>& p, Vec<T>* x, Vec<T>* w) {
 
 // Plans are built once per (kernel, length, type) and shared.
 template <class T>
-std::shared_ptr<const Plan<T>> get_plan(Kernel kind, std::size_t n) {
+std::shared_ptr<const Plan<T>> get_plan(Kernel kind, std::int64_t n) {
   static std::recursive_mutex mutex;
-  static std::map<std::pair<int, std::size_t>, std::shared_ptr<const Plan<T>>>
+  static std::map<std::pair<int, std::int64_t>, std::shared_ptr<const Plan<T>>>
       cache;
   std::lock_guard<std::recursive_mutex> lock(mutex);
   const auto key = std::make_pair(static_cast<int>(kind), n);
@@ -398,7 +400,7 @@ inline Kernel kernel_of(const std::string& op) {
 }
 
 // The recipe for `op` on n points, or for its transpose (used for autograd).
-inline Recipe recipe(const std::string& op, std::size_t n, bool transpose) {
+inline Recipe recipe(const std::string& op, std::int64_t n, bool transpose) {
   enum Edge { kNone, kFlip, kAlt };
   Edge pre = kNone, post = kNone;
   const double dn = static_cast<double>(n);
@@ -455,19 +457,19 @@ inline Recipe recipe(const std::string& op, std::size_t n, bool transpose) {
 
 // Apply `r` along the middle axis of a C-contiguous (outer, n, inner) array.
 template <class T>
-void transform(const T* in, T* out, std::size_t outer, std::size_t n,
-               std::size_t inner, const Recipe& r, std::size_t nthreads) {
+void transform(const T* in, T* out, std::int64_t outer, std::int64_t n,
+               std::int64_t inner, const Recipe& r, std::int64_t nthreads) {
   using V = detail::Vec<T>;
-  const std::size_t lines = outer * inner;
+  const std::int64_t lines = outer * inner;
   if (n == 0 || lines == 0) return;
   if (r.kernel == Kernel::Dct1 && n < 2)
     throw std::invalid_argument("dct1 needs at least 2 points");
   const auto plan = get_plan<T>(r.kernel, n);
-  const std::size_t blocks = (lines + kLanes - 1) / kLanes;
+  const std::int64_t blocks = (lines + kLanes - 1) / kLanes;
 
   // Per-point load and store factors: sign, end-point weight and scale.
-  std::vector<T> load(n), store(n);
-  for (std::size_t j = 0; j < n; ++j) {
+  std::vector<T> load(static_cast<std::size_t>(n)), store(load.size());
+  for (std::int64_t j = 0; j < n; ++j) {
     double f = (r.load_alt && j % 2) ? -1.0 : 1.0;
     double g = (r.store_alt && j % 2) ? -r.scale : r.scale;
     if (j == 0) f *= r.load_first, g *= r.store_first;
@@ -476,43 +478,43 @@ void transform(const T* in, T* out, std::size_t outer, std::size_t n,
     store[j] = static_cast<T>(g);
   }
 
-  auto work = [&](std::size_t first, std::size_t last) {
-    std::vector<V> buffer(n + plan->work);
+  auto work = [&](std::int64_t first, std::int64_t last) {
+    std::vector<V> buffer(static_cast<std::size_t>(n + plan->work));
     V* x = buffer.data();
     V* w = x + n;
-    std::size_t base[kLanes];
-    for (std::size_t block = first; block < last; ++block) {
-      const std::size_t count = std::min(kLanes, lines - block * kLanes);
-      for (std::size_t l = 0; l < count; ++l) {
-        const std::size_t t = block * kLanes + l;
+    std::int64_t base[kLanes];
+    for (std::int64_t block = first; block < last; ++block) {
+      const std::int64_t count = std::min(kLanes, lines - block * kLanes);
+      for (std::int64_t l = 0; l < count; ++l) {
+        const std::int64_t t = block * kLanes + l;
         base[l] = (t / inner) * n * inner + t % inner;
       }
-      for (std::size_t j = 0; j < n; ++j) {
-        const std::size_t src = (r.load_flip ? n - 1 - j : j) * inner;
-        for (std::size_t l = 0; l < count; ++l)
+      for (std::int64_t j = 0; j < n; ++j) {
+        const std::int64_t src = (r.load_flip ? n - 1 - j : j) * inner;
+        for (std::int64_t l = 0; l < count; ++l)
           x[j][l] = load[j] * in[base[l] + src];
-        for (std::size_t l = count; l < kLanes; ++l) x[j][l] = T(0);
+        for (std::int64_t l = count; l < kLanes; ++l) x[j][l] = T(0);
       }
       detail::run(*plan, x, w);
-      for (std::size_t j = 0; j < n; ++j) {
-        const std::size_t dst = (r.store_flip ? n - 1 - j : j) * inner;
-        for (std::size_t l = 0; l < count; ++l)
+      for (std::int64_t j = 0; j < n; ++j) {
+        const std::int64_t dst = (r.store_flip ? n - 1 - j : j) * inner;
+        for (std::int64_t l = 0; l < count; ++l)
           out[base[l] + dst] = store[j] * x[j][l];
       }
     }
   };
 
   // Threads only pay off once each has a few hundred thousand points.
-  const std::size_t by_size = std::max<std::size_t>(1, lines * n / (1 << 17));
-  const std::size_t threads =
-      std::max<std::size_t>(1, std::min({nthreads, blocks, by_size}));
+  const std::int64_t by_size = std::max<std::int64_t>(1, lines * n / (1 << 17));
+  const std::int64_t threads =
+      std::max<std::int64_t>(1, std::min({nthreads, blocks, by_size}));
   if (threads == 1) return work(0, blocks);
   std::vector<std::thread> pool;
-  pool.reserve(threads - 1);
-  const std::size_t per = (blocks + threads - 1) / threads;
-  for (std::size_t i = 1; i < threads; ++i) {
-    const std::size_t first = std::min(blocks, i * per);
-    const std::size_t last = std::min(blocks, first + per);
+  pool.reserve(static_cast<std::size_t>(threads - 1));
+  const std::int64_t per = (blocks + threads - 1) / threads;
+  for (std::int64_t i = 1; i < threads; ++i) {
+    const std::int64_t first = std::min(blocks, i * per);
+    const std::int64_t last = std::min(blocks, first + per);
     pool.emplace_back(work, first, last);
   }
   work(0, std::min(blocks, per));

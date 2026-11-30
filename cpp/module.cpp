@@ -5,6 +5,7 @@
 #include <nanobind/stl/string.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -25,15 +26,20 @@ void dtt(const Array& in, Array& out, int axis, const std::string& op,
       throw std::invalid_argument("input and output must have the same shape");
   if (in.dtype() != out.dtype())
     throw std::invalid_argument("input and output must have the same dtype");
-  if (axis < 0 || static_cast<std::size_t>(axis) >= in.ndim())
+  const auto ndim = static_cast<std::int64_t>(in.ndim());
+  if (axis < 0 || axis >= ndim)
     throw std::invalid_argument("axis out of range");
 
-  std::size_t outer = 1, inner = 1;
-  for (int d = 0; d < axis; ++d) outer *= in.shape(d);
-  for (std::size_t d = axis + 1; d < in.ndim(); ++d) inner *= in.shape(d);
-  const std::size_t n = in.shape(axis);
+  // nanobind's shapes are unsigned; the kernels use int64_t.
+  const auto shape = [&](std::int64_t d) {
+    return static_cast<std::int64_t>(in.shape(static_cast<std::size_t>(d)));
+  };
+  std::int64_t outer = 1, inner = 1;
+  for (std::int64_t d = 0; d < axis; ++d) outer *= shape(d);
+  for (std::int64_t d = axis + 1; d < ndim; ++d) inner *= shape(d);
+  const std::int64_t n = shape(axis);
   const orthel::Recipe recipe = orthel::recipe(op, n, transpose);
-  const std::size_t threads = nthreads > 0 ? nthreads : 1;
+  const std::int64_t threads = nthreads > 0 ? nthreads : 1;
 
   if (in.dtype() == nb::dtype<double>()) {
     nb::gil_scoped_release release;
@@ -50,7 +56,8 @@ void dtt(const Array& in, Array& out, int axis, const std::string& op,
   }
 }
 
-std::size_t max_direct_size(const std::string& op, std::size_t n) {
+std::int64_t max_direct_size(const std::string& op, std::int64_t n) {
+  if (n < 1) throw std::invalid_argument("n must be positive");
   return orthel::get_plan<double>(orthel::kernel_of(op), n)->max_direct;
 }
 
