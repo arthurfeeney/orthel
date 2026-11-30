@@ -6,6 +6,9 @@ How each backend's transforms behave is tested in test_transforms.py, which
 runs once per backend (see conftest.py).
 """
 
+import multiprocessing
+from concurrent.futures import ThreadPoolExecutor
+
 import orthel.backend
 import orthel.transforms.dtt as D
 import pytest
@@ -266,3 +269,34 @@ def test_cpp_op_passes_opcheck(op):
     x = random((3, 8), requires_grad=True)
     torch.library.opcheck(_cpp.dtt, (x, 1, op, False))
     torch.library.opcheck(_cpp.dtt, (x, 0, op, True))
+
+
+# The C++ thread pool, through the transforms.
+
+
+@needs_cpp
+def test_concurrent_python_threads_get_correct_results():
+    # The bindings release the GIL, so these share the C++ thread pool.
+    inputs = [random((64, 1024), seed=s) for s in range(16)]
+    expected = [D.dct2(x, backend="torch") for x in inputs]
+    with ThreadPoolExecutor(8) as executor:
+        results = list(executor.map(lambda x: D.dct2(x, backend="cpp"), inputs))
+    for actual, want in zip(results, expected):
+        assert (actual - want).abs().max() <= 1e-12 * want.abs().max()
+
+
+def _dct2_in_child(x):
+    return D.dct2(x, backend="cpp")
+
+
+@needs_cpp
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(),
+    reason="no fork on this platform",
+)
+def test_forked_child_can_use_the_thread_pool():
+    x = random((64, 4096))
+    expected = D.dct2(x, backend="cpp")  # starts the pool's workers here
+    with multiprocessing.get_context("fork").Pool(1) as pool:
+        actual = pool.apply_async(_dct2_in_child, (x,)).get(timeout=60)
+    assert torch.equal(actual, expected)

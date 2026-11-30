@@ -19,8 +19,8 @@ PyTorch autograd support, and work with `torch.compile` where practical.
   `torch.fft`, any device) and `"cpp"` (`_cpp.py`, CPU), and dispatches to one.
 - `cpp/`: the C++ backend, built by `CMakeLists.txt` into
   `orthel.transforms._dtt`. `module.cpp` holds the nanobind bindings;
-  `cpp/cpu/` holds CPU-only code, such as the DCT/DST kernels (`dtt.hpp`,
-  no FFT).
+  `cpp/cpu/` holds CPU-only code: the DCT/DST kernels (`dtt.hpp`, no FFT)
+  and the thread pool they run on (`thread_pool.h`).
 - `python/tests/`: unit tests collected by pytest.
 - `python/tests/integration/`: grid-convergence studies not collected by pytest.
 - `benchmarks/`: timing scripts, not collected by pytest.

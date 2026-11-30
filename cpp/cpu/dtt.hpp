@@ -40,9 +40,10 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
+
+#include "thread_pool.h"
 
 namespace orthel {
 
@@ -506,19 +507,7 @@ void transform(const T* in, T* out, std::int64_t outer, std::int64_t n,
 
   // Threads only pay off once each has a few hundred thousand points.
   const std::int64_t by_size = std::max<std::int64_t>(1, lines * n / (1 << 17));
-  const std::int64_t threads =
-      std::max<std::int64_t>(1, std::min({nthreads, blocks, by_size}));
-  if (threads == 1) return work(0, blocks);
-  std::vector<std::thread> pool;
-  pool.reserve(static_cast<std::size_t>(threads - 1));
-  const std::int64_t per = (blocks + threads - 1) / threads;
-  for (std::int64_t i = 1; i < threads; ++i) {
-    const std::int64_t first = std::min(blocks, i * per);
-    const std::int64_t last = std::min(blocks, first + per);
-    pool.emplace_back(work, first, last);
-  }
-  work(0, std::min(blocks, per));
-  for (auto& thread : pool) thread.join();
+  ThreadPool::global().parallel_for(blocks, std::min(nthreads, by_size), work);
 }
 
 }  // namespace orthel
