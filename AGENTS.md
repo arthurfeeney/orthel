@@ -49,6 +49,7 @@ uv sync --locked --group dev
 uv run pytest
 uv run ruff format --check .
 uv run ruff check .
+uv run pyright
 uv build
 ```
 
@@ -78,7 +79,12 @@ to wrap it in a `torch.autograd.Function` so autograd, forward-mode AD,
 
 Docstrings in `python/orthel/` use Google style (`Args:`, `Returns:`,
 `Raises:`), checked by ruff's pydocstyle rules with the Google convention.
-Tests and examples are exempt.
+Every function in `python/orthel/` has type annotations (ruff's `ANN`
+rules), and pyright checks them (`[tool.pyright]` in `pyproject.toml`). The
+C++ extension's types come from the hand-written stub
+`python/orthel/transforms/_dtt.pyi`; update it with the bindings in
+`cpp/module.cpp` (a test compares it with nanobind's generated stub). Tests
+and examples are exempt from the docstring and annotation rules.
 
 ## Testing
 

@@ -22,7 +22,7 @@ from collections.abc import Sequence
 
 import torch
 
-from .boundary import AxisBC, Boundary, parse_bc
+from .boundary import AxisBC, Boundary, Periodic, parse_bc
 
 
 def _parse_spacings(spacings: float | Sequence[float]) -> tuple[float, float]:
@@ -188,11 +188,14 @@ def mac_curl(
 def _wall_value(
     boundary: Boundary, grid: torch.Tensor, dim: int
 ) -> torch.Tensor | None:
-    """The boundary value broadcast to the face, or ``None`` if it is the number 0.
+    """The boundary value broadcast to the face, or ``None`` if there is none.
 
-    Matches :class:`orthel.UniformGridSolver`: ``value`` must broadcast to the
-    grid shape with ``dim`` removed.
+    There is none on a periodic side, and none to add when the value is the
+    number 0. Matches :class:`orthel.UniformGridSolver`: ``value`` must
+    broadcast to the grid shape with ``dim`` removed.
     """
+    if isinstance(boundary, Periodic):
+        return None
     value = boundary.value
     if isinstance(value, (int, float)) and value == 0:
         return None

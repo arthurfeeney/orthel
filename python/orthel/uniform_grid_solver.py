@@ -9,7 +9,7 @@ from typing import ClassVar, Literal, Union, get_args
 
 import torch
 
-from .boundary import AxisBC, Boundary, parse_bc
+from .boundary import AxisBC, Boundary, Periodic, parse_bc
 from .eigenvalues import second_difference_eigenvalues
 from .transforms.dtt import (
     dct1,
@@ -529,8 +529,15 @@ class UniformGridSolver:
         bc: Pairs,
         dims: list[int],
     ) -> torch.Tensor | None:
-        """The wall value broadcast to the face, or ``None`` if it is the number 0."""
-        value = bc[axis][side].value
+        """The wall value broadcast to the face, or ``None`` if there is none.
+
+        There is none on a periodic side, and none to add when the value is
+        the number 0.
+        """
+        boundary = bc[axis][side]
+        if isinstance(boundary, Periodic):
+            return None
+        value = boundary.value
         if isinstance(value, (int, float)) and value == 0:
             return None
         dim = dims[axis]

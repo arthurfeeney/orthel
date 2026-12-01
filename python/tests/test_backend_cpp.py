@@ -6,9 +6,13 @@ How each backend's transforms behave is tested in test_transforms_dtt.py, which
 runs once per backend (see conftest.py).
 """
 
+import ast
 import math
 import multiprocessing
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import orthel.backend
 import orthel.transforms.dtt as D
@@ -367,3 +371,37 @@ def test_cpp_matches_torch_on_full_blocks(op, n, dtype):
         expected = getattr(D, op)(data, dim, backend="torch")
         actual = getattr(D, op)(data.to(dtype), dim, backend="cpp").double()
         assert (actual - expected).abs().max() <= tol * expected.abs().max()
+
+
+def _stub_names(path):
+    """Each top-level function's parameter names, and the other top-level names."""
+    names = {}
+    for node in ast.parse(Path(path).read_text()).body:
+        if isinstance(node, ast.FunctionDef):
+            names[node.name] = [arg.arg for arg in node.args.args]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names[node.target.id] = None
+    return names
+
+
+@needs_cpp
+def test_stub_matches_the_extension(tmp_path):
+    # _dtt.pyi is written by hand (it types arrays as torch tensors); its
+    # names must match the stub nanobind generates from the extension.
+    generated = tmp_path / "_dtt.pyi"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "nanobind.stubgen",
+            "-m",
+            "orthel.transforms._dtt",
+            "-q",
+            "-o",
+            str(generated),
+        ],
+        check=True,
+    )
+    written = Path(_cpp.__file__).with_name("_dtt.pyi")
+
+    assert _stub_names(written) == _stub_names(generated)

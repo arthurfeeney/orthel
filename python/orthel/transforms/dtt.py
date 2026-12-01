@@ -72,7 +72,7 @@ _IMPLEMENTATIONS = (
 )
 
 
-def _apply(op: str, x: torch.Tensor, dim: int, backend: Backend | None):
+def _apply(op: str, x: torch.Tensor, dim: int, backend: Backend | None) -> torch.Tensor:
     dim = _torch._normalize_dim(x, dim)
     if op in ("dct1", "idct1") and x.shape[dim] < 2:
         raise ValueError(
@@ -279,7 +279,7 @@ def _apply_each(
     dim: int | Sequence[int] | None,
     norm: Norm | None,
     backend: Backend | None,
-):
+) -> torch.Tensor:
     """Apply ``ops`` (one name, or one per dimension) along each of ``dim``."""
     norm = _check_norm(norm)
     if backend is not None:
@@ -304,7 +304,7 @@ def _apply_nd(
     dim: int | Sequence[int] | None,
     norm: Norm | None,
     backend: Backend | None,
-):
+) -> torch.Tensor:
     if isinstance(type, bool) or not isinstance(type, int) or not 1 <= type <= 4:
         raise ValueError(f"type must be 1, 2, 3 or 4, got {type!r}")
     return _apply_each(f"{family}{type}", x, dim, norm, backend)

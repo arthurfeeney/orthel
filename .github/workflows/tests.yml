@@ -20,4 +20,5 @@ jobs:
       # The C++ tests skip when the extension is missing: make sure it loaded.
       # On Linux it is built with GCC; performance is tuned against clang.
       - run: uv run python -c "import orthel.transforms._cpp as c; assert c.AVAILABLE"
+      - run: uv run pyright
       - run: uv run pytest

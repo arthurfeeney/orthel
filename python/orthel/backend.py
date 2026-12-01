@@ -18,7 +18,7 @@ import contextlib
 import functools
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import Any, Literal, cast, get_args
 
 import torch
 
@@ -166,7 +166,7 @@ def check_backend(name: str) -> Backend:
             f"the {name} backend is not available: orthel was installed "
             "without its C++ extension"
         )
-    return name
+    return cast(Backend, name)
 
 
 @dataclass(frozen=True)

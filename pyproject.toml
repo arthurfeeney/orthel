@@ -37,6 +37,7 @@ dev = [
     "h5py>=3.16.0",
     "matplotlib>=3.10.9",
     "nanobind>=2.4",
+    "pyright>=1.1.414",
     "pytest>=9.1.1",
     "ruff>=0.14.0",
     "scipy>=1.15.3",
@@ -59,17 +60,28 @@ quote-style = "double"
 indent-style = "space"
 
 [tool.ruff.lint]
-select = ["F", "I", "D"]
+select = ["F", "I", "D", "ANN"]
 # Constructor arguments are documented under Args: in the class docstring.
-ignore = ["D107"]
+# Any is allowed where it is the honest type, such as arguments passed through.
+ignore = ["D107", "ANN401"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-# Docstring rules apply to the package source only.
-"python/tests/**" = ["D"]
-"examples/**" = ["D"]
-"benchmarks/**" = ["D"]
+# Docstring and annotation rules apply to the package source only.
+"python/tests/**" = ["D", "ANN"]
+"examples/**" = ["D", "ANN"]
+"benchmarks/**" = ["D", "ANN"]
 # Package __init__.py files are kept empty.
 "**/__init__.py" = ["D104"]
+
+[tool.pyright]
+include = ["python/orthel"]
+pythonVersion = "3.10"
+typeCheckingMode = "standard"
+# The C++ extension is checked through its stub (_dtt.pyi); its compiled
+# module is in the build directory, not next to the stub.
+reportMissingModuleSource = false
+venvPath = "."
+venv = ".venv"
