@@ -20,7 +20,11 @@ def eps(dtype):
 
 
 def transform_tolerance(dtype, n):
-    """Relative error of a stable fast transform: O(eps log n) (Higham ch. 24)."""
+    """Normwise relative error of a fast transform: O(eps log n) (Higham ch. 24).
+    A fast transform runs about log2(n) butterfly stages, each adding a few
+    eps error, provided its twiddle factors (the cos/sin constants applied between
+    stages) are accurate to about eps.
+    """
     return TRANSFORM_FACTOR * eps(dtype) * math.log2(2 * n)
 
 
