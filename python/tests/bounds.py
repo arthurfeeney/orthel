@@ -57,6 +57,14 @@ def discretization_bound(k, h):
     return (k * h) ** 2
 
 
+def pollution_bound(k, h, length):
+    """Helmholtz error ``k (k h)² L``: the phase error of a second-order scheme
+    accumulates over ``k L`` wavelengths (Ihlenburg and Babuška, Comput. Math.
+    Appl. 1995), so ``(k h)²`` alone does not bound it at high wavenumbers.
+    """
+    return k * (k * h) ** 2 * length
+
+
 def real(device):
     """The most precise float the device has (MPS has no float64)."""
     return torch.float32 if torch.device(device).type == "mps" else torch.float64

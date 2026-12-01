@@ -9,7 +9,7 @@ import scipy.sparse.linalg as spla
 import torch
 from bounds import forward_tolerance
 from orthel.boundary import Dirichlet, Neumann, Periodic
-from orthel.uniform_grid_solver import UniformGridSolver
+from orthel.uniform_grid_solver import UniformGridSolver, face_grid
 
 pytestmark = pytest.mark.backends
 
@@ -23,6 +23,10 @@ AXES = {
 LENGTHS = (1.1, 1.4, 0.9)
 COEFFICIENTS = (1.3, 0.6, 2.1)
 BATCH = 2
+
+
+def per_axis(grid, ndim):
+    return (grid,) * ndim if isinstance(grid, str) else tuple(grid)
 
 
 def axis_size(n, kinds, grid):
@@ -58,13 +62,16 @@ def second_difference_1d(n, h, kinds, grid):
 def reference_system(shape, kinds, values, coefficients, shift, grid):
     """Sparse ``A`` and a function mapping ``f`` to the right-hand side."""
     ndim = len(shape)
+    grids = per_axis(grid, ndim)
     spacings = [LENGTHS[i] / shape[i] for i in range(ndim)]
-    sizes = [axis_size(n, k, grid) for n, k in zip(shape, kinds)]
+    sizes = [axis_size(n, k, g) for n, k, g in zip(shape, kinds, grids)]
     total = int(np.prod(sizes))
     a_matrix = shift * sp.identity(total, format="csr")
     weights = []
     for axis in range(ndim):
-        t, w = second_difference_1d(shape[axis], spacings[axis], kinds[axis], grid)
+        t, w = second_difference_1d(
+            shape[axis], spacings[axis], kinds[axis], grids[axis]
+        )
         weights.append(w)
         factors = [sp.identity(s, format="csr") for s in sizes]
         factors[axis] = sp.csr_matrix(t)
@@ -73,26 +80,30 @@ def reference_system(shape, kinds, values, coefficients, shift, grid):
             term = sp.kron(term, factor, format="csr")
         a_matrix = a_matrix + coefficients[axis] * term
 
-    # Node grid: Dirichlet wall nodes are known, u = g.
+    # Node axes: Dirichlet wall nodes are known, u = g. A corner shared by two
+    # such walls takes the later axis's value.
     known = np.zeros(sizes, dtype=bool)
     known_values = np.zeros(sizes)
-    if grid == "node":
-        for axis in range(ndim):
-            for side, kind in enumerate(kinds[axis]):
-                if kind != "dirichlet":
-                    continue
-                index = [slice(None)] * ndim
-                index[axis] = 0 if side == 0 else sizes[axis] - 1
-                known[tuple(index)] = True
-                known_values[tuple(index)] = values[axis][side]
-        mask = sp.diags(known.ravel().astype(float))
-        a_matrix = (sp.identity(total) - mask) @ a_matrix + mask
+    for axis in range(ndim):
+        if grids[axis] != "node":
+            continue
+        for side, kind in enumerate(kinds[axis]):
+            if kind != "dirichlet":
+                continue
+            index = [slice(None)] * ndim
+            index[axis] = 0 if side == 0 else sizes[axis] - 1
+            known[tuple(index)] = True
+            known_values[tuple(index)] = values[axis][side]
+    mask = sp.diags(known.ravel().astype(float))
+    a_matrix = (sp.identity(total) - mask) @ a_matrix + mask
 
     def rhs(f):
         b = f.copy()
         for axis in range(ndim):
             for side, kind in enumerate(kinds[axis]):
-                if kind == "periodic" or (grid == "node" and kind == "dirichlet"):
+                if kind == "periodic" or (
+                    grids[axis] == "node" and kind == "dirichlet"
+                ):
                     continue
                 index = [slice(None)] * ndim
                 index[axis] = 0 if side == 0 else sizes[axis] - 1
@@ -107,7 +118,8 @@ def reference_system(shape, kinds, values, coefficients, shift, grid):
 
 def boundary_values(shape, kinds, grid, rng):
     """Random values varying along each wall (face shape = field minus axis)."""
-    sizes = [axis_size(n, k, grid) for n, k in zip(shape, kinds)]
+    grids = per_axis(grid, len(shape))
+    sizes = [axis_size(n, k, g) for n, k, g in zip(shape, kinds, grids)]
     values = []
     for axis, axis_kinds in enumerate(kinds):
         face = sizes[:axis] + sizes[axis + 1 :]
@@ -200,6 +212,13 @@ def compare(shape, names, grid, shift, dtype=torch.float64, seed=0, device="cpu"
     )
 
 
+# Every per-axis grid: all cells, all nodes and mixed. In 2D the mixed ones
+# are the faces normal to each axis (MAC velocity components); in 3D they are
+# the faces and the edges along each axis (where a 3D MAC grid stores
+# vorticity).
+GRIDS_2D = ["cell", "node", face_grid(0, 2), face_grid(1, 2)]
+GRIDS_3D = list(itertools.product(("cell", "node"), repeat=3))
+
 CASES_1D = [
     ((n,), (name,), grid, shift)
     for n in (1, 2, 3, 8)
@@ -211,12 +230,18 @@ CASES_2D = [
     (shape, names, grid, shift)
     for shape in ((1, 3), (3, 1), (2, 2), (5, 6))
     for names in itertools.product(AXES, repeat=2)
-    for grid in ("cell", "node")
+    for grid in GRIDS_2D
     for shift in (0.0, 0.37)
 ]
+# Every combination of axis boundaries on every per-axis grid, and a few on a
+# grid with single-cell axes.
 CASES_3D = [
-    (shape, names, grid, shift)
-    for shape in ((1, 2, 3), (3, 4, 5))
+    ((3, 4, 5), names, grid, shift)
+    for names in itertools.product(AXES, repeat=3)
+    for grid in GRIDS_3D
+    for shift in (0.0, -1.7)
+] + [
+    ((1, 2, 3), names, grid, 0.37)
     for names in (
         ("p", "nd", "dd"),
         ("nn", "p", "dn"),
@@ -224,14 +249,17 @@ CASES_3D = [
         ("nn", "nn", "nn"),
         ("dn", "dd", "p"),
     )
-    for grid in ("cell", "node")
-    for shift in (0.0, -1.7)
+    for grid in GRIDS_3D
 ]
+
+
+def _grid_id(grid):
+    return grid if isinstance(grid, str) else "/".join(grid)
 
 
 def _id(case):
     shape, names, grid, shift = case
-    return f"{grid}-{'x'.join(map(str, shape))}-{'-'.join(names)}-c{shift}"
+    return f"{_grid_id(grid)}-{'x'.join(map(str, shape))}-{'-'.join(names)}-c{shift}"
 
 
 @pytest.mark.parametrize("case", CASES_1D + CASES_2D + CASES_3D, ids=_id)
@@ -240,7 +268,13 @@ def test_matches_scipy_spsolve(case, device):
     compare(*case, device=device)
 
 
-@pytest.mark.parametrize("grid", ["cell", "node"])
+@pytest.mark.parametrize("grid", GRIDS_2D, ids=_grid_id)
 @pytest.mark.parametrize("names", list(itertools.product(AXES, repeat=2)), ids="-".join)
 def test_matches_scipy_spsolve_float32(names, grid, device):
     compare((5, 6), names, grid, 0.37, dtype=torch.float32, device=device)
+
+
+@pytest.mark.parametrize("grid", GRIDS_3D, ids=_grid_id)
+@pytest.mark.parametrize("names", list(itertools.product(AXES, repeat=3)), ids="-".join)
+def test_matches_scipy_spsolve_float32_3d(names, grid, device):
+    compare((3, 4, 5), names, grid, -1.7, dtype=torch.float32, device=device)

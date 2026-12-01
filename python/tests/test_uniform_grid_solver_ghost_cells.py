@@ -3,10 +3,16 @@ import math
 
 import pytest
 import torch
-from bounds import forward_tolerance, real, stencil_tolerance
+from bounds import backward_tolerance, forward_tolerance, real, stencil_tolerance
 from orthel.boundary import Dirichlet, Neumann, Periodic
-from orthel.uniform_grid_solver import UniformGridSolver
-from test_uniform_grid_solver import CASES, OPERATORS, apply_operator, random_bc
+from orthel.uniform_grid_solver import UniformGridSolver, face_grid
+from test_uniform_grid_solver import (
+    CASES,
+    OPERATORS,
+    apply_operator,
+    exact_bc,
+    random_bc,
+)
 
 pytestmark = pytest.mark.backends
 
@@ -34,7 +40,8 @@ def apply_with_ghosts(solver, u, ghosts):
     ndim = len(solver.shape)
     out = solver.shift * u
     for axis in range(ndim):
-        dim, n, h = u.ndim - ndim + axis, solver.shape[axis], solver.spacings[axis]
+        dim, h = u.ndim - ndim + axis, solver.spacings[axis]
+        n = u.shape[dim]
         padded = torch.cat([ghosts[axis][0], u, ghosts[axis][1]], dim=dim)
         a = solver.coefficients[axis]
         out = (
@@ -119,38 +126,78 @@ def test_solution_satisfies_stencil_with_its_ghost_cells(operator_case, dtype, d
     assert eta <= tolerance, f"backward error {eta:.2e}"
 
 
+def unknown_points(solver, x):
+    """``x`` without the known Dirichlet wall nodes along node axes."""
+    ndim = len(solver.shape)
+    for axis, (grid, kinds) in enumerate(zip(solver.grid, solver.boundary_types)):
+        if grid != "node":
+            continue
+        dim = x.ndim - ndim + axis
+        start = int(kinds[0] == "dirichlet")
+        x = x.narrow(dim, start, x.shape[dim] - kinds.count("dirichlet"))
+    return x
+
+
+NODE_GRIDS = ["node", face_grid(0, 2), face_grid(1, 2)]
+
+
+@pytest.mark.parametrize(
+    "grid", NODE_GRIDS, ids=lambda g: g if isinstance(g, str) else "/".join(g)
+)
+@pytest.mark.parametrize(
+    "operator_case",
+    [oc for oc in OPERATOR_CASES if len(oc[0][0]) == 2],
+    ids=lambda oc: f"{_case_id(oc[0])}-a{'_'.join(map(str, oc[1]))}-c{oc[2]}",
+)
+def test_ghost_points_satisfy_stencil_on_node_axes(operator_case, grid, dtype, device):
+    # The node-axis analogue of the test above: padding the solution with its
+    # ghost points and applying the stencil gives back f at every unknown.
+    (shape, lengths, bc), coefficients, shift = operator_case
+    solver = UniformGridSolver(
+        shape, lengths, bc, coefficients=coefficients, shift=shift, grid=grid
+    )
+    generator = torch.Generator().manual_seed(4)
+    field = (2, *solver.field_shape)
+    boundaries = random_bc(solver, (2,), dtype, generator, device)
+    f = torch.randn(field, dtype=dtype, generator=generator).to(device)
+    if has_null_mode(solver):
+        # Only a compatible f has a solution: the stencil of some u0.
+        u0 = torch.randn(field, dtype=dtype, generator=generator).to(device)
+        f = apply_with_ghosts(solver, u0, solver.ghost_cells(u0, bc=boundaries))
+
+    u = solver(f, boundaries)
+
+    stencil = apply_with_ghosts(solver, u, solver.ghost_cells(u, f, boundaries))
+    residual = unknown_points(solver, f - stencil)
+    tolerance = backward_tolerance(dtype, solver.norm(), u, f)
+    assert residual.abs().max() <= tolerance
+
+
+def test_node_ghost_points_follow_the_rule(device):
+    # 2g - u_1 beyond a Dirichlet node, u_1 + 2 h q beyond a Neumann node and
+    # the point on the other side along a periodic axis, on an x-face grid.
+    dtype = real(device)
+    g = torch.tensor([0.5, -1.0, 2.0], dtype=dtype, device=device)
+    q = torch.tensor([0.25, 1.5, -0.75], dtype=dtype, device=device)
+    bc = ((Dirichlet(g), Neumann(q)), Periodic())
+    solver = UniformGridSolver((4, 3), (2.0, 1.5), bc, grid=face_grid(0, 2))
+    u = torch.randn(5, 3, dtype=dtype).to(device)
+
+    (low, high), (left, right) = solver.ghost_cells(u)
+
+    h = solver.spacings[0]
+    torch.testing.assert_close(low[0], 2 * g - u[1], rtol=0, atol=0)
+    torch.testing.assert_close(high[0], u[3] + 2 * h * q, rtol=0, atol=0)
+    torch.testing.assert_close(left[:, 0], u[:, 2], rtol=0, atol=0)
+    torch.testing.assert_close(right[:, 0], u[:, 0], rtol=0, atol=0)
+
+
 def quadratic(x, y):
     return 1 + 0.3 * x - 0.7 * y + 0.5 * x**2 - 0.4 * x * y + 0.8 * y**2
 
 
 def quadratic_gradient(x, y):
     return 0.3 + x - 0.4 * y, -0.7 - 0.4 * x + 1.6 * y
-
-
-def exact_bc(solver, solution, gradient, device="cpu"):
-    """The solver's boundaries with the values of a 2D solution."""
-    xs = solver.coords(dtype=torch.float64, device=device)
-    bc = []
-    for axis, sides in enumerate(solver.boundary_types):
-        if sides[0] == "periodic":
-            bc.append(Periodic())
-            continue
-        pair = []
-        for side, kind in enumerate(sides):
-            face = list(xs)
-            face[axis] = torch.tensor(
-                [0.0 if side == 0 else solver.lengths[axis]],
-                dtype=torch.float64,
-                device=device,
-            )
-            x, y = torch.meshgrid(*face, indexing="ij")
-            if kind == "dirichlet":
-                pair.append(Dirichlet(solution(x, y).squeeze(axis)))
-            else:
-                normal = (1 if side == 1 else -1) * gradient(x, y)[axis]
-                pair.append(Neumann(normal.squeeze(axis)))
-        bc.append(tuple(pair))
-    return bc
 
 
 @pytest.mark.parametrize(

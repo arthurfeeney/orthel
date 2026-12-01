@@ -13,7 +13,7 @@ from bounds import (
 )
 from orthel.boundary import Dirichlet, Neumann, Periodic, parse_bc
 from orthel.eigenvalues import second_difference_eigenvalues
-from orthel.uniform_grid_solver import UniformGridSolver
+from orthel.uniform_grid_solver import UniformGridSolver, face_grid
 
 pytestmark = pytest.mark.backends
 
@@ -100,6 +100,77 @@ def backward_error(solver, u, f, bc=None):
     ).item()
 
 
+def laplacian_eigenvalues(solver):
+    """Eigenvalues of ``-Σ_i a_i ∂²/∂x_i²`` (no shift), all ≥ 0, sorted."""
+    ndim = len(solver.shape)
+    total = torch.zeros((), dtype=torch.float64)
+    for i, (n, h, a, kinds) in enumerate(
+        zip(solver.shape, solver.spacings, solver.coefficients, solver.boundary_types)
+    ):
+        view = [1] * ndim
+        view[i] = -1
+        total = total + a * second_difference_eigenvalues(n, h, kinds).reshape(view)
+    return (-total).flatten().sort().values
+
+
+def assert_scale_invariant(shape, lengths, bc, shift, power, dtype, device):
+    """Scaling lengths by ``s = 2^power``, the shift and source by ``1 / s²`` and
+    Neumann values by ``1 / s`` leaves ``u`` unchanged. Powers of two scale
+    every floating-point operation exactly, so ``u`` must match bitwise.
+    """
+    s = 2.0**power
+    solver = UniformGridSolver(shape, lengths, bc, shift=shift)
+    scaled = UniformGridSolver(
+        shape, [s * length for length in lengths], bc, shift=shift / s**2
+    )
+    generator = torch.Generator().manual_seed(20)
+    f = randn(shape, dtype, generator, device)
+    values = random_bc(solver, (), dtype, generator, device)
+    scaled_values = [
+        pair
+        if isinstance(pair, Periodic)
+        else tuple(
+            Dirichlet(side.value)
+            if side.kind == "dirichlet"
+            else Neumann(side.value / s)
+            for side in pair
+        )
+        for pair in values
+    ]
+
+    u = solver(f, values)
+    u_scaled = scaled(f / s**2, scaled_values)
+
+    assert torch.isfinite(u).all()
+    assert torch.equal(u_scaled, u)
+
+
+def exact_bc(solver, solution, gradient, device="cpu"):
+    """The solver's boundaries with the values of a 2D solution."""
+    xs = solver.coords(dtype=torch.float64, device=device)
+    bc = []
+    for axis, sides in enumerate(solver.boundary_types):
+        if sides[0] == "periodic":
+            bc.append(Periodic())
+            continue
+        pair = []
+        for side, kind in enumerate(sides):
+            face = list(xs)
+            face[axis] = torch.tensor(
+                [0.0 if side == 0 else solver.lengths[axis]],
+                dtype=torch.float64,
+                device=device,
+            )
+            x, y = torch.meshgrid(*face, indexing="ij")
+            if kind == "dirichlet":
+                pair.append(Dirichlet(solution(x, y).squeeze(axis)))
+            else:
+                normal = (1 if side == 1 else -1) * gradient(x, y)[axis]
+                pair.append(Neumann(normal.squeeze(axis)))
+        bc.append(tuple(pair))
+    return bc
+
+
 def random_bc(solver, batch, dtype, generator, device="cpu"):
     """The solver's boundary types with random wall values."""
     types = {"dirichlet": Dirichlet, "neumann": Neumann}
@@ -108,7 +179,7 @@ def random_bc(solver, batch, dtype, generator, device="cpu"):
         if kinds[0] == "periodic":
             bc.append(Periodic())
             continue
-        face = solver.shape[:axis] + solver.shape[axis + 1 :]
+        face = solver.field_shape[:axis] + solver.field_shape[axis + 1 :]
         bc.append(
             tuple(
                 types[kind](randn((*batch, *face), dtype, generator, device))
@@ -742,9 +813,6 @@ def test_field_shape_and_coords(device):
 def test_node_grid_rejects_unsupported_options(device):
     with pytest.raises(ValueError, match="grid"):
         UniformGridSolver((4,), 1.0, Dirichlet(), grid="edge")
-    solver = UniformGridSolver((4,), 1.0, Dirichlet(), grid="node")
-    with pytest.raises(NotImplementedError):
-        solver.ghost_cells(torch.zeros(5, device=device))
 
 
 SMALL_AXES = {
@@ -786,3 +854,86 @@ def test_small_grids_satisfy_node_stencil(shape, axes, shift, device):
     norm = solver.norm()
     assert error <= backward_tolerance(real(device), norm, u, f)
     assert wall_error <= SOLVE_FACTOR * eps(real(device)) * max(1.0, u.abs().max())
+
+
+# Per-axis grids: cell centres along some axes and nodes along others.
+
+
+def test_face_grid():
+    assert face_grid(0, 2) == ("node", "cell")
+    assert face_grid(-1, 3) == ("cell", "cell", "node")
+    with pytest.raises(ValueError, match="out of range"):
+        face_grid(2, 2)
+
+
+def test_face_grid_shape_and_coords(device):
+    # x-faces: nodes along x (both walls included), cell centres along y.
+    solver = UniformGridSolver(
+        (4, 6), (2.0, 3.0), (Dirichlet(), Neumann()), grid=face_grid(0, 2)
+    )
+
+    assert solver.grid == ("node", "cell")
+    assert solver.field_shape == (5, 6)
+    x, y = solver.coords(device=device)
+    torch.testing.assert_close(
+        x, torch.arange(5, device=device) * 0.5, check_dtype=False
+    )
+    torch.testing.assert_close(
+        y, (torch.arange(6, device=device) + 0.5) * 0.5, check_dtype=False
+    )
+
+
+def test_per_axis_grid_rejects_bad_options(device):
+    with pytest.raises(ValueError, match="expected 2 grids"):
+        UniformGridSolver((4, 6), 1.0, Dirichlet(), grid=("node",))
+    with pytest.raises(ValueError, match="grid"):
+        UniformGridSolver((4, 6), 1.0, Dirichlet(), grid=("node", "edge"))
+
+
+def _bc_id(bc):
+    return "-".join(
+        "/".join(s.kind for s in b) if isinstance(b, tuple) else b.kind for b in bc
+    )
+
+
+FACE_BCS = [
+    (Dirichlet(), Neumann()),
+    ((Neumann(), Dirichlet()), Dirichlet()),
+    (Neumann(), (Dirichlet(), Neumann())),
+]
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("bc", FACE_BCS, ids=_bc_id)
+def test_face_grid_solution_is_second_order(bc, axis, device):
+    # A manufactured solution with exact wall values: Dirichlet values and
+    # Neumann derivatives at wall nodes along the node axis, and at the walls
+    # between ghost and edge cells along the cell axis.
+    kx, ky, shift, lengths = 2.3, 1.7, -3.0, (1.0, 1.5)
+
+    def solution(x, y):
+        return torch.sin(kx * x + 0.4) * torch.cos(ky * y + 0.2)
+
+    def gradient(x, y):
+        return (
+            kx * torch.cos(kx * x + 0.4) * torch.cos(ky * y + 0.2),
+            -ky * torch.sin(kx * x + 0.4) * torch.sin(ky * y + 0.2),
+        )
+
+    errors = []
+    for n in (32, 64, 128):
+        solver = UniformGridSolver(
+            (n, 3 * n // 2), lengths, bc, shift=shift, grid=face_grid(axis, 2)
+        )
+        coords = solver.coords(dtype=torch.float64, device=device)
+        x, y = torch.meshgrid(*coords, indexing="ij")
+        expected = solution(x, y)
+        f = (shift - kx**2 - ky**2) * expected
+        u = solver(f, exact_bc(solver, solution, gradient, device))
+        errors.append((u - expected).abs().max().item())
+
+    rates = [math.log2(a / b) for a, b in zip(errors, errors[1:])]
+    assert min(rates) > 1.9, f"rates {rates}"
+    h = max(solver.spacings)
+    assert errors[-1] <= discretization_bound(math.hypot(kx, ky), h)
