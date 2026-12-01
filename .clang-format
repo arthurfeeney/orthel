@@ -1,0 +1,18 @@
+---
+Language: Cpp
+BasedOnStyle: Google
+IndentWidth: 2
+ColumnLimit: 100
+# Google's groups, with third-party libraries after the standard library: C
+# system headers, C++ standard headers, third-party libraries, then orthel's own.
+IncludeCategories:
+  - Regex: '^<(hwy|nanobind)/'
+    Priority: 3
+  - Regex: '^<ext/.*\.h>'
+    Priority: 2
+  - Regex: '^<.*\.h>'
+    Priority: 1
+  - Regex: '^<.*'
+    Priority: 2
+  - Regex: '.*'
+    Priority: 4

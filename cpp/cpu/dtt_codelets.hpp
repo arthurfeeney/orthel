@@ -1,20 +1,19 @@
-// Fixed-size dct2, idct2 and dct4 for power-of-two N: the same steps as the
-// recursions in dtt.hpp, with N a template parameter so the compiler unrolls
-// them into straight-line code.
+// Fixed-size dct2, idct2 and dct4 for power-of-two lengths: the same steps as
+// the recursions in dtt.hpp, with the length a template parameter so the
+// compiler unrolls them into straight-line code.
 //
-// A block holds N positions of width<T>() values, one per line: position j
-// is kVectors<T> consecutive Highway vectors. Codelets transform a block in
-// place.
+// A block holds `Length` positions of block_lines<T>() values, one per line:
+// a position is kVectorsPerPosition<T> consecutive Highway vectors. Codelets
+// transform a block in place.
 
 #pragma once
-
-#include <hwy/highway.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 
-#include "../math_constants.hpp"
+#include <hwy/highway.h>
 
 namespace orthel {
 namespace detail {
@@ -32,26 +31,25 @@ HWY_INLINE std::int64_t lanes() {
 // Vectors per position: about 8 lines per block, so that per-block costs are
 // shared by enough lines when vectors are narrow (2 doubles on NEON).
 template <class T>
-constexpr std::int64_t kVectors = std::max<std::int64_t>(
-    1, 8 / static_cast<std::int64_t>(hn::MaxLanes(Tag<T>())));
+constexpr std::int64_t kVectorsPerPosition =
+    std::max<std::int64_t>(1, 8 / static_cast<std::int64_t>(hn::MaxLanes(Tag<T>())));
 
-// Lines per block, and values per position.
+// Lines per block, which is also the number of values in a position.
 template <class T>
-HWY_INLINE std::int64_t width() {
-  return kVectors<T> * lanes<T>();
+HWY_INLINE std::int64_t block_lines() {
+  return kVectorsPerPosition<T> * lanes<T>();
 }
 
-// Vector s of position j of the block x.
+// Vector `vec` of position `position` of `block`.
 template <class T>
-HWY_INLINE hn::Vec<Tag<T>> block_load(const T* x, std::int64_t j,
-                                      std::int64_t s) {
-  return hn::Load(Tag<T>(), x + j * width<T>() + s * lanes<T>());
+HWY_INLINE hn::Vec<Tag<T>> block_load(const T* block, std::int64_t position, std::int64_t vec) {
+  return hn::Load(Tag<T>(), block + position * block_lines<T>() + vec * lanes<T>());
 }
 
 template <class T>
-HWY_INLINE void block_store(hn::Vec<Tag<T>> v, T* x, std::int64_t j,
-                            std::int64_t s) {
-  hn::Store(v, Tag<T>(), x + j * width<T>() + s * lanes<T>());
+HWY_INLINE void block_store(hn::Vec<Tag<T>> value, T* block, std::int64_t position,
+                            std::int64_t vec) {
+  hn::Store(value, Tag<T>(), block + position * block_lines<T>() + vec * lanes<T>());
 }
 
 }  // namespace detail
@@ -61,20 +59,21 @@ namespace codelet {
 namespace hn = hwy::HWY_NAMESPACE;
 using detail::block_load;
 using detail::block_store;
-using detail::kVectors;
+using detail::kVectorsPerPosition;
 using detail::Tag;
 
-// cos and sin of pi (2j + 1) / 4N, j < N / 2: the rotation in dct4<N>.
-template <class T, std::int64_t N>
+// cos and sin of pi (2j + 1) / 4 Length, j < Length / 2: the rotation in
+// dct4<Length>.
+template <class T, std::int64_t Length>
 struct Rotation {
-  T cs[N / 2], sn[N / 2];
+  T cosines[Length / 2], sines[Length / 2];
 
   Rotation() {
-    for (std::int64_t j = 0; j < N / 2; ++j) {
+    for (std::int64_t j = 0; j < Length / 2; ++j) {
       const double angle =
-          math::pi<double> * static_cast<double>(2 * j + 1) / (4.0 * N);
-      cs[j] = static_cast<T>(std::cos(angle));
-      sn[j] = static_cast<T>(std::sin(angle));
+          std::numbers::pi_v<double> * static_cast<double>(2 * j + 1) / (4.0 * Length);
+      cosines[j] = static_cast<T>(std::cos(angle));
+      sines[j] = static_cast<T>(std::sin(angle));
     }
   }
 
@@ -84,98 +83,102 @@ struct Rotation {
   }
 };
 
-// Scratch for M positions.
-template <class T, std::int64_t M>
+// Scratch space for `Positions` positions.
+template <class T, std::int64_t Positions>
 struct Scratch {
-  HWY_ALIGN T data[M * kVectors<T> * hn::MaxLanes(Tag<T>())];
+  HWY_ALIGN T data[Positions * kVectorsPerPosition<T> * hn::MaxLanes(Tag<T>())];
 };
 
-template <class T, std::int64_t N>
-void dct4(T* x);
+template <class T, std::int64_t Length>
+void dct4(T* block);
 
-template <class T, std::int64_t N>
-void dct2(T* x) {
-  if constexpr (N > 1) {
-    constexpr std::int64_t m = N / 2, K = kVectors<T>;
-    Scratch<T, m> u, v;
-    for (std::int64_t j = 0; j < m; ++j)
-      for (std::int64_t s = 0; s < K; ++s) {
-        const auto a = block_load(x, j, s), b = block_load(x, N - 1 - j, s);
-        block_store(hn::Add(a, b), u.data, j, s);
-        block_store(hn::Sub(a, b), v.data, j, s);
+template <class T, std::int64_t Length>
+void dct2(T* block) {
+  if constexpr (Length > 1) {
+    constexpr std::int64_t kHalf = Length / 2;
+    Scratch<T, kHalf> sums, differences;
+    for (std::int64_t j = 0; j < kHalf; ++j)
+      for (std::int64_t vec = 0; vec < kVectorsPerPosition<T>; ++vec) {
+        const auto low = block_load(block, j, vec);
+        const auto high = block_load(block, Length - 1 - j, vec);
+        block_store(hn::Add(low, high), sums.data, j, vec);
+        block_store(hn::Sub(low, high), differences.data, j, vec);
       }
-    dct2<T, m>(u.data);
-    dct4<T, m>(v.data);
-    for (std::int64_t q = 0; q < m; ++q)
-      for (std::int64_t s = 0; s < K; ++s) {
-        block_store(block_load(u.data, q, s), x, 2 * q, s);
-        block_store(block_load(v.data, q, s), x, 2 * q + 1, s);
+    dct2<T, kHalf>(sums.data);
+    dct4<T, kHalf>(differences.data);
+    for (std::int64_t j = 0; j < kHalf; ++j)
+      for (std::int64_t vec = 0; vec < kVectorsPerPosition<T>; ++vec) {
+        block_store(block_load(sums.data, j, vec), block, 2 * j, vec);
+        block_store(block_load(differences.data, j, vec), block, 2 * j + 1, vec);
       }
   }
 }
 
-template <class T, std::int64_t N>
-void idct2(T* x) {
-  if constexpr (N > 1) {
-    constexpr std::int64_t m = N / 2, K = kVectors<T>;
-    const Tag<T> d;
-    Scratch<T, m> u, v;
-    for (std::int64_t q = 0; q < m; ++q)
-      for (std::int64_t s = 0; s < K; ++s) {
-        block_store(block_load(x, 2 * q, s), u.data, q, s);
-        block_store(block_load(x, 2 * q + 1, s), v.data, q, s);
+template <class T, std::int64_t Length>
+void idct2(T* block) {
+  if constexpr (Length > 1) {
+    constexpr std::int64_t kHalf = Length / 2;
+    const Tag<T> tag;
+    Scratch<T, kHalf> evens, odds;
+    for (std::int64_t j = 0; j < kHalf; ++j)
+      for (std::int64_t vec = 0; vec < kVectorsPerPosition<T>; ++vec) {
+        block_store(block_load(block, 2 * j, vec), evens.data, j, vec);
+        block_store(block_load(block, 2 * j + 1, vec), odds.data, j, vec);
       }
-    idct2<T, m>(u.data);
-    dct4<T, m>(v.data);
-    const auto half = hn::Set(d, T(0.5));
-    const auto sm = hn::Set(d, T(1) / static_cast<T>(m));
-    for (std::int64_t j = 0; j < m; ++j)
-      for (std::int64_t s = 0; s < K; ++s) {
-        const auto hu = hn::Mul(half, block_load(u.data, j, s));
-        const auto sv = hn::Mul(sm, block_load(v.data, j, s));
-        block_store(hn::Add(hu, sv), x, j, s);
-        block_store(hn::Sub(hu, sv), x, N - 1 - j, s);
+    idct2<T, kHalf>(evens.data);
+    dct4<T, kHalf>(odds.data);
+    const auto even_scale = hn::Set(tag, T(0.5));
+    const auto odd_scale = hn::Set(tag, T(1) / static_cast<T>(kHalf));
+    for (std::int64_t j = 0; j < kHalf; ++j)
+      for (std::int64_t vec = 0; vec < kVectorsPerPosition<T>; ++vec) {
+        const auto even = hn::Mul(even_scale, block_load(evens.data, j, vec));
+        const auto odd = hn::Mul(odd_scale, block_load(odds.data, j, vec));
+        block_store(hn::Add(even, odd), block, j, vec);
+        block_store(hn::Sub(even, odd), block, Length - 1 - j, vec);
       }
   }
 }
 
-template <class T, std::int64_t N>
-void dct4(T* x) {
-  constexpr std::int64_t K = kVectors<T>;
-  const Tag<T> d;
-  if constexpr (N == 1) {
-    const auto c = hn::Set(d, math::cos_pi_4<T>);
-    for (std::int64_t s = 0; s < K; ++s)
-      block_store(hn::Mul(c, block_load(x, 0, s)), x, 0, s);
+template <class T, std::int64_t Length>
+void dct4(T* block) {
+  const Tag<T> tag;
+  if constexpr (Length == 1) {
+    // cos(pi / 4) = sqrt(2) / 2, where halving is exact.
+    const auto factor = hn::Set(tag, std::numbers::sqrt2_v<T> / T(2));
+    for (std::int64_t vec = 0; vec < kVectorsPerPosition<T>; ++vec)
+      block_store(hn::Mul(factor, block_load(block, 0, vec)), block, 0, vec);
   } else {
-    constexpr std::int64_t m = N / 2;
-    const auto& r = Rotation<T, N>::get();
-    Scratch<T, m> a, b;
-    for (std::int64_t j = 0; j < m; ++j) {
+    constexpr std::int64_t kHalf = Length / 2;
+    const auto& rotation = Rotation<T, Length>::get();
+    Scratch<T, kHalf> first, second;
+    for (std::int64_t j = 0; j < kHalf; ++j) {
       const T sign = (j % 2) ? T(-1) : T(1);
-      const auto c = hn::Set(d, r.cs[j]), sn = hn::Set(d, r.sn[j]);
-      const auto gc = hn::Set(d, sign * r.cs[j]);
-      const auto gs = hn::Set(d, sign * r.sn[j]);
-      for (std::int64_t s = 0; s < K; ++s) {
-        const auto lo = block_load(x, j, s), hi = block_load(x, N - 1 - j, s);
-        block_store(hn::MulAdd(c, lo, hn::Mul(sn, hi)), a.data, j, s);
-        block_store(hn::MulSub(gc, hi, hn::Mul(gs, lo)), b.data, j, s);
+      const auto cosine = hn::Set(tag, rotation.cosines[j]);
+      const auto sine = hn::Set(tag, rotation.sines[j]);
+      const auto signed_cosine = hn::Set(tag, sign * rotation.cosines[j]);
+      const auto signed_sine = hn::Set(tag, sign * rotation.sines[j]);
+      for (std::int64_t vec = 0; vec < kVectorsPerPosition<T>; ++vec) {
+        const auto low = block_load(block, j, vec);
+        const auto high = block_load(block, Length - 1 - j, vec);
+        block_store(hn::MulAdd(cosine, low, hn::Mul(sine, high)), first.data, j, vec);
+        block_store(hn::MulSub(signed_cosine, high, hn::Mul(signed_sine, low)), second.data, j,
+                    vec);
       }
     }
-    dct2<T, m>(a.data);
-    dct2<T, m>(b.data);
-    for (std::int64_t s = 0; s < K; ++s) {
-      block_store(block_load(a.data, 0, s), x, 0, s);
-      block_store(hn::Neg(block_load(b.data, 0, s)), x, N - 1, s);
+    dct2<T, kHalf>(first.data);
+    dct2<T, kHalf>(second.data);
+    for (std::int64_t vec = 0; vec < kVectorsPerPosition<T>; ++vec) {
+      block_store(block_load(first.data, 0, vec), block, 0, vec);
+      block_store(hn::Neg(block_load(second.data, 0, vec)), block, Length - 1, vec);
     }
-    for (std::int64_t q = 1; q < m; ++q)
-      for (std::int64_t s = 0; s < K; ++s) {
+    for (std::int64_t j = 1; j < kHalf; ++j)
+      for (std::int64_t vec = 0; vec < kVectorsPerPosition<T>; ++vec) {
         block_store(
-            hn::Add(block_load(a.data, q, s), block_load(b.data, m - q, s)), x,
-            2 * q, s);
+            hn::Add(block_load(first.data, j, vec), block_load(second.data, kHalf - j, vec)), block,
+            2 * j, vec);
         block_store(
-            hn::Sub(block_load(a.data, m - q, s), block_load(b.data, q, s)), x,
-            N - 1 - 2 * q, s);
+            hn::Sub(block_load(first.data, kHalf - j, vec), block_load(second.data, j, vec)), block,
+            Length - 1 - 2 * j, vec);
       }
   }
 }

@@ -47,6 +47,8 @@ struct Nested {
   ~Nested() { in_worker() = previous; }
   Nested(const Nested&) = delete;
   Nested& operator=(const Nested&) = delete;
+  Nested(Nested&&) = delete;
+  Nested& operator=(Nested&&) = delete;
 };
 
 }  // namespace detail
@@ -68,7 +70,8 @@ struct Nested {
 // * shutdown() joins the workers; parallel_for runs serially from then on.
 //   It is safe while other threads are inside parallel_for (each caller
 //   finishes its own job) and may be called more than once. The destructor
-//   calls it, so the global pool is shut down and freed at exit.
+//   joins the workers the same way, so the global pool is shut down and freed
+//   at exit.
 // * After fork(), parallel_for in the child runs serially on the calling
 //   thread. Threads do not survive a fork, and the pool's state (its locks
 //   included) may have been mid-update, so the child never touches it: not
@@ -79,12 +82,14 @@ class ThreadPool {
   ThreadPool() : state_(new State) {}
   ThreadPool(const ThreadPool&) = delete;
   ThreadPool& operator=(const ThreadPool&) = delete;
+  ThreadPool(ThreadPool&&) = delete;
+  ThreadPool& operator=(ThreadPool&&) = delete;
 
   ~ThreadPool() {
     // A forked child's copy, or exit() called from inside a chunk (a thread
     // cannot join itself): leave the state alone, as explained above.
     if (detail::process_id() != owner_ || detail::in_worker()) return;
-    shutdown();
+    stop_and_join();
     delete state_;
   }
 
@@ -100,48 +105,40 @@ class ThreadPool {
   void shutdown() {
     if (detail::in_worker())
       throw std::logic_error("ThreadPool::shutdown called inside parallel_for");
-    std::vector<std::thread> workers;
-    {
-      std::lock_guard<std::mutex> lock(state_->mutex);
-      state_->stop = true;
-      workers.swap(state_->workers);
-    }
-    state_->wake.notify_all();
-    for (auto& worker : workers) worker.join();
+    stop_and_join();
   }
 
   // The number of worker threads running.
   std::int64_t size() const {
-    std::lock_guard<std::mutex> lock(state_->mutex);
+    std::scoped_lock lock(state_->mutex);
     return static_cast<std::int64_t>(state_->workers.size());
   }
 
-  // Call fn(first, last) on chunks covering [0, n), on up to nthreads
+  // Call fn(first, last) on chunks covering [0, count), on up to nthreads
   // threads including this one.
   // Blocking: the caller is blocked until every chunk has finished. It runs
   // chunks itself while any are left, then sleeps until the workers finish
   // theirs.
   template <class F>
-  void parallel_for(std::int64_t n, std::int64_t nthreads, F&& fn) {
-    if (n <= 0) return;
-    nthreads = std::min(nthreads, n);
+  void parallel_for(std::int64_t count, std::int64_t nthreads, F&& fn) {
+    if (count <= 0) return;
+    nthreads = std::min(nthreads, count);
     // Serial when one thread is enough, inside a chunk (nested), or in a
     // forked child, whose copy of the pool has no threads.
-    if (nthreads <= 1 || detail::in_worker() ||
-        detail::process_id() != owner_) {
+    if (nthreads <= 1 || detail::in_worker() || detail::process_id() != owner_) {
       detail::Nested guard;
-      fn(std::int64_t{0}, n);
+      fn(std::int64_t{0}, count);
       return;
     }
     // A few chunks per thread balances uneven cores (performance and
     // efficiency cores) and uneven chunks.
     auto job = std::make_shared<Job>();
-    job->n = n;
-    job->chunks = std::min(n, 4 * nthreads);
+    job->count = count;
+    job->chunks = std::min(count, 4 * nthreads);
     job->fn = [&fn](std::int64_t first, std::int64_t last) { fn(first, last); };
 
     {
-      std::lock_guard<std::mutex> lock(state_->mutex);
+      std::scoped_lock lock(state_->mutex);
       if (!state_->stop) {  // after shutdown() the caller does every chunk
         while (static_cast<std::int64_t>(state_->workers.size()) < nthreads - 1)
           state_->workers.emplace_back([state = state_] { run(*state); });
@@ -161,6 +158,19 @@ class ThreadPool {
   }
 
  private:
+  // Stop and join the workers. Unlike shutdown() it has no check to throw, so
+  // the destructor can call it; the destructor never runs it inside a chunk.
+  void stop_and_join() {
+    std::vector<std::thread> workers;
+    {
+      std::scoped_lock lock(state_->mutex);
+      state_->stop = true;
+      workers.swap(state_->workers);
+    }
+    state_->wake.notify_all();
+    for (auto& worker : workers) worker.join();
+  }
+
   // Everything the workers share. Allocated separately so that a process
   // that must not touch it (see ~ThreadPool) can leave it alone.
   struct State {
@@ -175,7 +185,7 @@ class ThreadPool {
   // done; they then find nothing to claim, so `fn` (which refers to the
   // caller's stack) is only called while the caller is still waiting.
   struct Job {
-    std::int64_t n = 0, chunks = 0;
+    std::int64_t count = 0, chunks = 0;
     std::function<void(std::int64_t, std::int64_t)> fn;
     std::atomic<std::int64_t> next{0};
     std::mutex mutex;
@@ -184,14 +194,14 @@ class ThreadPool {
     std::exception_ptr error;
 
     void work() {
-      for (std::int64_t c; (c = next.fetch_add(1)) < chunks;) {
+      for (std::int64_t chunk; (chunk = next.fetch_add(1)) < chunks;) {
         std::exception_ptr caught;
         try {
-          fn(c * n / chunks, (c + 1) * n / chunks);
+          fn(chunk * count / chunks, (chunk + 1) * count / chunks);
         } catch (...) {
           caught = std::current_exception();
         }
-        std::lock_guard<std::mutex> lock(mutex);
+        std::scoped_lock lock(mutex);
         if (caught && !error) error = caught;
         if (++done == chunks) finished.notify_all();
       }
@@ -213,7 +223,8 @@ class ThreadPool {
     }
   }
 
-  const std::int64_t owner_ = detail::process_id();  // the id of the process that made and owns the thread pool.
+  // The id of the process that made and owns the thread pool.
+  const std::int64_t owner_ = detail::process_id();
   State* state_;  // deleted only by the owning process, after the join
 };
 

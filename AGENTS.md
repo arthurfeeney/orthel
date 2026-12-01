@@ -21,10 +21,10 @@ PyTorch autograd support, and work with `torch.compile` where practical.
   `orthel.transforms._dtt`. `module.cpp` holds the nanobind bindings;
   `cpp/cpu/` holds CPU-only code: the DCT/DST kernels (`dtt.hpp`, no FFT),
   their fixed-size codelets (`dtt_codelets.hpp`), both written with Highway
-  (fetched by CMake), and the thread pool they run on (`thread_pool.h`). `cpp/math_constants.hpp` holds shared constants
-  such as pi; don't hard-code them. `cpp/config.hpp` detects the compiler,
-  OS and hardware as `ORTHEL_*` macros; check those instead of raw
-  compiler macros.
+  (fetched by CMake), and the thread pool they run on (`thread_pool.h`). The
+  C++ is C++20: use `<numbers>` for constants such as pi rather than
+  hard-coding them. `cpp/config.hpp` detects the compiler, OS and hardware as
+  `ORTHEL_*` macros; check those instead of raw compiler macros.
 - `python/tests/`: unit tests collected by pytest.
 - `python/tests/integration/`: grid-convergence studies not collected by pytest.
 - `benchmarks/`: timing scripts, not collected by pytest.
@@ -55,6 +55,22 @@ uv build
 `uv sync` and `uv run` rebuild the C++ extension when files in `cpp/`,
 `CMakeLists.txt` or `pyproject.toml` change; a C++ compiler and CMake are
 needed. New C++ transforms must match the `"torch"` backend.
+
+The C++ is formatted with clang-format (`.clang-format`) and linted with
+clang-tidy (`.clang-tidy`, warnings are errors), both pinned in the dev group:
+
+```sh
+git ls-files 'cpp/*' | grep -E '\.(hpp|h|cpp)$' | xargs uv run clang-format --dry-run --Werror
+uv run clang-tidy -p build/<wheel_tag> \
+  --extra-arg=-I$(uv run python -m nanobind --include_dir) cpp/module.cpp
+```
+
+`build/<wheel_tag>` is the build directory holding `compile_commands.json`.
+The C++ is header-only, so checking `module.cpp` checks every header. On
+macOS also pass `--extra-arg=-isysroot$(xcrun --show-sdk-path)`: the
+clang-tidy wheel cannot find the SDK by itself. The nanobind argument is
+needed because the build's own copy of nanobind is in a temporary
+environment that is deleted after the build.
 
 Before adding or changing an extension op, read `.agents/extensions.md`: how
 to wrap it in a `torch.autograd.Function` so autograd, forward-mode AD,

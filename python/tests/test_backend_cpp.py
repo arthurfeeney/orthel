@@ -220,7 +220,7 @@ def test_max_direct_size_is_odd_part_for_type_2_and_4():
 @needs_cpp
 @pytest.mark.parametrize("n", [0, -1, -(2**40)])
 def test_cpp_max_direct_size_rejects_non_positive_sizes(n):
-    with pytest.raises(ValueError, match="n must be positive"):
+    with pytest.raises(ValueError, match="length must be positive"):
         _cpp._dtt.max_direct_size("dct2", n)
 
 
