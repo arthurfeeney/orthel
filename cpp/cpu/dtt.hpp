@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -792,6 +793,7 @@ void transform(const T* in, const std::int64_t* in_strides, T* out,
   auto work = [&](std::int64_t first, std::int64_t last) {
     auto buffer = hwy::AllocateAligned<T>(
         static_cast<std::size_t>((n + plan->work) * B));
+    if (!buffer) throw std::bad_alloc();
     T* x = buffer.get();
     T* w = x + n * B;
     std::int64_t in_base[K * kMaxL], out_base[K * kMaxL];
