@@ -38,3 +38,5 @@ target_include_directories(_dtt PRIVATE cpp)
 target_link_libraries(_dtt PRIVATE Threads::Threads hwy)
 
 install(TARGETS _dtt LIBRARY DESTINATION orthel/transforms)
+# The Metal kernels, compiled at run time by torch.mps.compile_shader.
+install(FILES cpp/mps/dtt.metal DESTINATION orthel/transforms)

@@ -18,7 +18,7 @@ from typing import Literal, get_args
 import torch
 
 from ..backend import Backend, Implementation, check_backend, dispatch
-from . import _cpp, _torch
+from . import _cpp, _metal, _op, _torch
 
 # The forward transforms :func:`dtt` takes, by name.
 KINDS = tuple(f"{family}{type}" for family in ("dct", "dst") for type in range(1, 5))
@@ -60,9 +60,16 @@ _IMPLEMENTATIONS = (
     Implementation(
         backend="cpp",
         needs="a float32 or float64 CPU tensor",
-        apply=lambda x, op, dim: _cpp.apply_dtt(x, dim, op, False),
+        apply=lambda x, op, dim: _op.apply_dtt(x, dim, op, False),
         supports=lambda x, op, dim: _cpp.supports(x),
         is_fast=lambda x, op, dim: _cpp.is_fast(op, x, dim),
+    ),
+    Implementation(
+        backend="metal",
+        needs="a float32 MPS tensor",
+        apply=lambda x, op, dim: _op.apply_dtt(x, dim, op, False),
+        supports=lambda x, op, dim: _metal.supports(x),
+        is_fast=lambda x, op, dim: _metal.is_fast(op, x, dim),
     ),
     Implementation(
         backend="torch",

@@ -5,6 +5,7 @@ tensor's ``device.type``):
 
 * ``"torch"`` is built from PyTorch operations and runs on any device.
 * ``"cpp"`` is orthel's C++ extension, on the CPU.
+* ``"metal"`` is orthel's Metal kernels, on Apple GPUs (MPS).
 
 The backend is set per device: globally with :func:`set_backend`, for a
 block with :func:`use_backend`, or for one call with an operation's
@@ -22,7 +23,7 @@ from typing import Any, Literal, cast, get_args
 
 import torch
 
-Backend = Literal["auto", "torch", "cpp"]
+Backend = Literal["auto", "torch", "cpp", "metal"]
 
 _NAMES = get_args(Backend)
 
@@ -35,6 +36,13 @@ def _extension_available() -> bool:
     except ImportError:
         return False
     return True
+
+
+def _metal_available() -> bool:
+    """Whether orthel's Metal kernels can run: an MPS device and the shader."""
+    from .transforms import _metal
+
+    return _metal.available()
 
 
 @dataclass(frozen=True)
@@ -50,6 +58,7 @@ class _BackendInfo:
 # Look the availability up at call time, so tests can patch it.
 _BACKENDS = {
     "cpp": _BackendInfo(frozenset({"cpu"}), lambda: _extension_available()),
+    "metal": _BackendInfo(frozenset({"mps"}), lambda: _metal_available()),
     "torch": _BackendInfo(None, lambda: True),
 }
 
@@ -98,7 +107,7 @@ def set_backend(name: Backend, device: str | torch.device | None = None) -> None
         name: The backend, or ``"auto"``.
         device: The device or device type to set it for. ``None`` sets it for
             every device ``name`` runs on: all of them for ``"auto"`` and
-            ``"torch"``, the CPU for ``"cpp"``.
+            ``"torch"``, the CPU for ``"cpp"`` and MPS for ``"metal"``.
 
     Raises:
         ValueError: If ``name`` is not a backend, or does not run on

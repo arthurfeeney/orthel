@@ -12,11 +12,14 @@ PyTorch autograd support, and work with `torch.compile` where practical.
 
 - `python/orthel/`: importable `orthel` package.
 - `python/orthel/backend.py`: backend selection for any operation: which
-  devices each backend (`"torch"`, `"cpp"`) runs on, the per-device settings
-  and `dispatch` among an operation's implementations.
+  devices each backend (`"torch"`, `"cpp"`, `"metal"`) runs on, the
+  per-device settings and `dispatch` among an operation's implementations.
 - `python/orthel/transforms/`: orthogonal transforms. `dtt.py` is the public
   API; it lists its implementations, `"torch"` (`_torch.py`, built on
-  `torch.fft`, any device) and `"cpp"` (`_cpp.py`, CPU), and dispatches to one.
+  `torch.fft`, any device), `"cpp"` (`_cpp.py`, CPU) and `"metal"`
+  (`_metal.py`, MPS), and dispatches to one. The C++ and Metal kernels run
+  through one torch op, `orthel::dtt` in `_op.py`, which adds autograd,
+  forward-mode AD and `torch.func` support.
 - `cpp/`: the C++ backend, built by `CMakeLists.txt` into
   `orthel.transforms._dtt`. `module.cpp` holds the nanobind bindings;
   `cpp/cpu/` holds CPU-only code: the DCT/DST kernels (`dtt.hpp`, no FFT),
@@ -25,6 +28,9 @@ PyTorch autograd support, and work with `torch.compile` where practical.
   C++ is C++20: use `<numbers>` for constants such as pi rather than
   hard-coding them. `cpp/config.hpp` detects the compiler, OS and hardware as
   `ORTHEL_*` macros; check those instead of raw compiler macros.
+  `cpp/mps/dtt.metal` holds the Metal kernels for Apple GPUs. It is
+  installed next to `_metal.py` by CMake and compiled at run time with
+  `torch.mps.compile_shader`.
 - `python/tests/`: unit tests collected by pytest.
 - `python/tests/integration/`: grid-convergence studies not collected by pytest.
 - `benchmarks/`: timing scripts, not collected by pytest.

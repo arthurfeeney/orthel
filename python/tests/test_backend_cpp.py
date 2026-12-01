@@ -25,7 +25,7 @@ from orthel.backend import (
     set_backend,
     use_backend,
 )
-from orthel.transforms import _cpp, _torch
+from orthel.transforms import _cpp, _metal, _op, _torch
 
 needs_cpp = pytest.mark.skipif(not _cpp.AVAILABLE, reason="C++ backend not built")
 
@@ -64,10 +64,10 @@ def reset_backends():
 def calls(monkeypatch):
     """Record which backend each transform call reaches."""
     seen = []
-    if _cpp.AVAILABLE:
-        cpp = _cpp.dtt
+    for name, module in (("cpp", _cpp), ("metal", _metal)):
+        run = module.transform
         monkeypatch.setattr(
-            _cpp, "dtt", lambda *a: seen.append("cpp") or cpp(*a), raising=True
+            module, "transform", lambda *a, n=name, r=run: seen.append(n) or r(*a)
         )
     for op in OPS:
         impl = getattr(_torch, op)
@@ -81,9 +81,9 @@ def calls(monkeypatch):
 
 
 @needs_mps
-def test_auto_uses_torch_on_mps(calls):
+def test_auto_never_uses_cpp_on_mps(calls):
     D.dct2(random((2, 8)).float().to("mps"))
-    assert set(calls) == {"torch"}
+    assert "cpp" not in calls
 
 
 @needs_mps
@@ -91,7 +91,7 @@ def test_auto_uses_torch_on_mps(calls):
 def test_cpp_setting_does_not_affect_mps(calls):
     with use_backend("cpp"):
         D.dct2(random((2, 8)).float().to("mps"))
-    assert set(calls) == {"torch"}
+    assert "cpp" not in calls
 
 
 @needs_mps
@@ -118,7 +118,7 @@ def test_unknown_backend_raises(name):
 def test_cpp_unavailable_raises(monkeypatch):
     monkeypatch.setattr(_cpp, "AVAILABLE", False)
     monkeypatch.setattr(orthel.backend, "_extension_available", lambda: False)
-    assert available_backends() == ("torch",)
+    assert "cpp" not in available_backends()
     with pytest.raises(RuntimeError, match="not available"):
         set_backend("cpp")
     with pytest.raises(RuntimeError, match="not available"):
@@ -269,15 +269,15 @@ def test_cpp_transpose_is_matrix_transpose(op, n):
     eye = torch.eye(n, dtype=torch.float64)
     matrix = getattr(D, op)(eye, 0, backend="torch")
     tol = transform_tolerance(torch.float64, n) * matrix.abs().max().item()
-    assert torch.allclose(_cpp.dtt(eye, 0, op, True), matrix.T, rtol=0, atol=tol)
+    assert torch.allclose(_op.dtt(eye, 0, op, True), matrix.T, rtol=0, atol=tol)
 
 
 @needs_cpp
 @pytest.mark.parametrize("op", ["dct1", "dst2", "idct3", "dst4"])
 def test_cpp_op_passes_opcheck(op):
     x = random((3, 8), requires_grad=True)
-    torch.library.opcheck(_cpp.dtt, (x, 1, op, False))
-    torch.library.opcheck(_cpp.dtt, (x, 0, op, True))
+    torch.library.opcheck(_op.dtt, (x, 1, op, False))
+    torch.library.opcheck(_op.dtt, (x, 0, op, True))
 
 
 # The C++ thread pool, through the transforms.
@@ -318,7 +318,7 @@ def test_forked_child_can_use_the_thread_pool():
 @needs_cpp
 def test_cpp_output_keeps_a_dense_input_layout():
     x = random((6, 7, 8)).permute(2, 0, 1)
-    out = _cpp.dtt(x, 1, "dct2", False)
+    out = _op.dtt(x, 1, "dct2", False)
     assert out.stride() == x.stride()  # neither side was copied
     assert torch.allclose(out, D.dct2(x.contiguous(), 1, backend="torch"))
 
@@ -354,8 +354,8 @@ def test_cpp_op_passes_opcheck_on_strided_inputs(op):
     base = random((8, 5, 6))
     for x in (base.permute(2, 0, 1), base[::2, :, 1:]):
         x = x.detach().requires_grad_()
-        torch.library.opcheck(_cpp.dtt, (x, 1, op, False))
-        torch.library.opcheck(_cpp.dtt, (x, 0, op, True))
+        torch.library.opcheck(_op.dtt, (x, 1, op, False))
+        torch.library.opcheck(_op.dtt, (x, 0, op, True))
 
 
 @needs_cpp

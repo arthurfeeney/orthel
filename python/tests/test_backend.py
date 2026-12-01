@@ -51,10 +51,11 @@ def test_set_backend_changes_default():
 
 
 def test_available_backends_per_device():
-    assert available_backends("cpu") == available_backends()
+    assert set(available_backends("cpu")) <= set(available_backends())
     assert available_backends(torch.device("cpu")) == available_backends("cpu")
-    # Only "torch" runs on other devices, whether or not one is present.
-    assert available_backends("mps") == ("torch",)
+    # "metal" runs on MPS only; only "torch" runs on other devices.
+    assert set(available_backends("mps")) <= {"torch", "metal"}
+    assert "metal" not in available_backends("cpu")
     assert available_backends("cuda") == ("torch",)
 
 

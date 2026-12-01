@@ -6,8 +6,10 @@ description: "How orthel exposes compiled (C++) extension ops to PyTorch: a torc
 # Extension Ops
 
 Use this guide when adding or changing an operation implemented outside PyTorch, such as the C++ kernels in
-`cpp/`. `python/orthel/transforms/_cpp.py` is a reference implementation: the op `orthel::dtt`, wrapped by
-`_DttFunction` and called through `apply_dtt`.
+`cpp/`. `python/orthel/transforms/_op.py` is a reference implementation: the op `orthel::dtt`, which runs
+the C++ kernels on CPU tensors and the Metal kernels on MPS tensors, wrapped by `_DttFunction` and called
+through `apply_dtt`. Another backend of the same operation registers its kernels with the same op, rather
+than adding a second op, so the autograd wrapper is shared.
 
 Users must be able to use an extension op in every way they can use the `"torch"` backend: reverse- and
 forward-mode AD, higher-order derivatives, `torch.func` transforms (`grad`, `jacrev`, `jacfwd`, `jvp`, `vmap`),

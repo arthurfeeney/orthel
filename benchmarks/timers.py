@@ -133,8 +133,8 @@ def time_mps(
     *,
     threads: int | None = None,
     min_run_time: float = 200.0,
-    warmup: int = 3,
-    repeats: int = 5,
+    warmup: int = 5,
+    repeats: int = 10,
     min_block_time: float = 1.0,
 ) -> Timing:
     return _measure(
