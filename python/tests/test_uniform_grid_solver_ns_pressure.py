@@ -18,9 +18,12 @@ import math
 
 import pytest
 import torch
+from bounds import real
 from orthel.boundary import Dirichlet, Neumann, Periodic
 from orthel.eigenvalues import second_difference_eigenvalues
 from orthel.uniform_grid_solver import UniformGridSolver
+
+pytestmark = pytest.mark.backends
 
 CASES = [
     ((32, 24), (1.0, 1.5), (Periodic(), Periodic())),
@@ -44,6 +47,11 @@ CLOSED_CASES = [
 ]
 
 DTYPES = [torch.float64, torch.float32]
+
+
+def randn(shape, dtype, generator, device):
+    """Seeded on the CPU, so every device gets the same values."""
+    return torch.randn(shape, dtype=dtype, generator=generator).to(device)
 
 
 def _case_id(case):
@@ -106,10 +114,10 @@ def zero_wall_faces(solver, faces):
     return faces
 
 
-def random_velocity(solver, dtype, generator):
+def random_velocity(solver, dtype, generator, device):
     """Random face velocities with zero normal velocity on solid walls."""
     faces = [
-        torch.randn(face_shape(solver, axis), dtype=dtype, generator=generator)
+        randn(face_shape(solver, axis), dtype, generator, device)
         for axis in range(len(solver.shape))
     ]
     return zero_wall_faces(solver, faces)
@@ -158,31 +166,30 @@ def max_abs(faces):
 
 
 def max_diff(a, b):
-    return max((x.double() - y.double()).abs().max().item() for x, y in zip(a, b))
+    return max(
+        (x.cpu().double() - y.cpu().double()).abs().max().item() for x, y in zip(a, b)
+    )
 
 
 def inner(a, b):
-    return sum((x.double() * y.double()).sum() for x, y in zip(a, b))
+    return sum((x.cpu().double() * y.cpu().double()).sum() for x, y in zip(a, b))
 
 
-def test_divergence_of_gradient_is_solver_laplacian():
+def test_divergence_of_gradient_is_solver_laplacian(device):
     # D G must be the operator the solver inverts, so solving D G p = f recovers p.
     solver = UniformGridSolver(
         (32, 24), (1.0, 1.5), ((Neumann(), Dirichlet()), Periodic())
     )
-    p = torch.randn(
-        32, 24, dtype=torch.float64, generator=torch.Generator().manual_seed(0)
-    )
+    p = randn((32, 24), real(device), torch.Generator().manual_seed(0), device)
 
     torch.testing.assert_close(solver(divergence(solver, gradient(solver, p))), p)
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("case", CASES, ids=_case_id)
-def test_projection_is_divergence_free(case, dtype):
+def test_projection_is_divergence_free(case, dtype, device):
     shape, lengths, bc = case
     solver = UniformGridSolver(shape, lengths, bc)
-    u_star = random_velocity(solver, dtype, torch.Generator().manual_seed(1))
+    u_star = random_velocity(solver, dtype, torch.Generator().manual_seed(1), device)
 
     u, p = project(solver, u_star)
 
@@ -194,14 +201,13 @@ def test_projection_is_divergence_free(case, dtype):
     assert div <= tolerance, f"max divergence {div:.2e} exceeds {tolerance:.2e}"
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("case", CASES, ids=_case_id)
-def test_projection_keeps_wall_normal_velocity(case, dtype):
+def test_projection_keeps_wall_normal_velocity(case, dtype, device):
     # The pressure gradient vanishes on solid walls, so no-penetration is kept.
     shape, lengths, bc = case
     solver = UniformGridSolver(shape, lengths, bc)
     u, _ = project(
-        solver, random_velocity(solver, dtype, torch.Generator().manual_seed(2))
+        solver, random_velocity(solver, dtype, torch.Generator().manual_seed(2), device)
     )
 
     for axis, axis_bc in enumerate(solver.boundary_types):
@@ -210,12 +216,11 @@ def test_projection_keeps_wall_normal_velocity(case, dtype):
                 assert (u[axis].narrow(axis, 0 if side == 0 else -1, 1) == 0).all()
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("case", CASES, ids=_case_id)
-def test_projection_is_idempotent(case, dtype):
+def test_projection_is_idempotent(case, dtype, device):
     shape, lengths, bc = case
     solver = UniformGridSolver(shape, lengths, bc)
-    u_star = random_velocity(solver, dtype, torch.Generator().manual_seed(3))
+    u_star = random_velocity(solver, dtype, torch.Generator().manual_seed(3), device)
     u, _ = project(solver, u_star)
 
     u_again, p_again = project(solver, u)
@@ -227,13 +232,12 @@ def test_projection_is_idempotent(case, dtype):
     )
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("case", CASES, ids=_case_id)
-def test_gradient_field_is_removed(case, dtype):
+def test_gradient_field_is_removed(case, dtype, device):
     # A pure pressure gradient u* = G φ projects to zero, and p recovers φ.
     shape, lengths, bc = case
     solver = UniformGridSolver(shape, lengths, bc)
-    phi = torch.randn(shape, dtype=dtype, generator=torch.Generator().manual_seed(4))
+    phi = randn(shape, dtype, torch.Generator().manual_seed(4), device)
     u_star = gradient(solver, phi)
 
     u, _ = project(solver, u_star)
@@ -243,16 +247,15 @@ def test_gradient_field_is_removed(case, dtype):
     assert error <= tolerance, f"max velocity {error:.2e} exceeds {tolerance:.2e}"
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("case", [c for c in CASES if len(c[0]) == 2], ids=_case_id)
-def test_streamfunction_velocity_is_unchanged(case, dtype):
+def test_streamfunction_velocity_is_unchanged(case, dtype, device):
     # u = (∂ψ/∂y, -∂ψ/∂x) with ψ at cell corners is discretely divergence-free,
     # so the projection must leave it alone. ψ = 0 on solid walls keeps them
     # impermeable.
     shape, lengths, bc = case
     solver = UniformGridSolver(shape, lengths, bc)
     corners = [face_shape(solver, axis)[axis] for axis in range(2)]
-    psi = torch.randn(corners, dtype=dtype, generator=torch.Generator().manual_seed(5))
+    psi = randn(corners, dtype, torch.Generator().manual_seed(5), device)
     for axis, axis_bc in enumerate(solver.boundary_types):
         for side, kind in enumerate(axis_bc):
             if kind == "neumann":
@@ -270,14 +273,13 @@ def test_streamfunction_velocity_is_unchanged(case, dtype):
     assert error <= tolerance, f"projection changed u by {error:.2e} > {tolerance:.2e}"
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("case", CLOSED_CASES, ids=_case_id)
-def test_projection_is_orthogonal(case, dtype):
+def test_projection_is_orthogonal(case, dtype, device):
     # With walls and periodic axes only, G = -Dᵀ, so u ⊥ G p and the kinetic
     # energy splits as ‖u*‖² = ‖u‖² + ‖G p‖².
     shape, lengths, bc = case
     solver = UniformGridSolver(shape, lengths, bc)
-    u_star = random_velocity(solver, dtype, torch.Generator().manual_seed(6))
+    u_star = random_velocity(solver, dtype, torch.Generator().manual_seed(6), device)
 
     u, p = project(solver, u_star)
     grad_p = gradient(solver, p)
@@ -288,9 +290,8 @@ def test_projection_is_orthogonal(case, dtype):
     assert (inner(u, u) + inner(grad_p, grad_p) - energy).abs() <= tolerance
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("case", CLOSED_CASES, ids=_case_id)
-def test_projection_gradient_is_projection(case, dtype):
+def test_projection_gradient_is_projection(case, dtype, device):
     # The orthogonal projection is self-adjoint on the unknown (non-wall) faces,
     # so backpropagating g through it gives the projection of g there. Solid
     # wall velocities are boundary data: they pass through unchanged but still
@@ -298,8 +299,10 @@ def test_projection_gradient_is_projection(case, dtype):
     shape, lengths, bc = case
     solver = UniformGridSolver(shape, lengths, bc)
     generator = torch.Generator().manual_seed(7)
-    u_star = [u.requires_grad_() for u in random_velocity(solver, dtype, generator)]
-    g = random_velocity(solver, dtype, generator)
+    u_star = [
+        u.requires_grad_() for u in random_velocity(solver, dtype, generator, device)
+    ]
+    g = random_velocity(solver, dtype, generator, device)
 
     u, _ = project(solver, u_star)
     grads = zero_wall_faces(solver, torch.autograd.grad(u, u_star, g))
@@ -312,16 +315,15 @@ def test_projection_gradient_is_projection(case, dtype):
     )
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
-def test_channel_inflow_outflow(dtype):
+def test_channel_inflow_outflow(dtype, device):
     # Flow enters through the low x wall and leaves through the high x wall with
     # the same profile; the walls keep their prescribed normal velocity and the
     # projected interior is divergence-free.
     shape, lengths = (32, 24), (2.0, 1.0)
     solver = UniformGridSolver(shape, lengths, (Neumann(), Neumann()))
     generator = torch.Generator().manual_seed(8)
-    u_star = random_velocity(solver, dtype, generator)
-    y = solver.coords(dtype=dtype)[1]
+    u_star = random_velocity(solver, dtype, generator, device)
+    y = solver.coords(dtype=dtype, device=device)[1]
     profile = 4 * y * (lengths[1] - y)
     u_star[0][0] = profile
     u_star[0][-1] = profile

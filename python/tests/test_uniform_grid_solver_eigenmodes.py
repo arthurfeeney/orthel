@@ -7,6 +7,8 @@ from orthel.boundary import Dirichlet, Neumann, Periodic
 from orthel.eigenvalues import second_difference_eigenvalues
 from orthel.uniform_grid_solver import UniformGridSolver
 
+pytestmark = pytest.mark.backends
+
 AXIS_TYPES = [
     Periodic(),
     Neumann(),
@@ -92,11 +94,10 @@ def smallest_nonzero_eigenvalue(solver):
     return magnitude[magnitude > 0].min().item()
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("selection", ["low", "high", "mixed"])
 @pytest.mark.parametrize("operator", range(3), ids=OPERATOR_IDS)
 @pytest.mark.parametrize("case", CASES, ids=_case_id)
-def test_single_eigenvector_is_solved_exactly(case, operator, selection, dtype):
+def test_single_eigenvector_is_solved_exactly(case, operator, selection, dtype, device):
     shape, lengths, bc = case
     coefficients, shift = OPERATORS[len(shape)][operator]
     solver = UniformGridSolver(
@@ -115,7 +116,7 @@ def test_single_eigenvector_is_solved_exactly(case, operator, selection, dtype):
     expected = f / eigenvalue
     assert f.abs().max() > 0.5, "mode vanishes on the grid"
 
-    u = solver(f.to(dtype))
+    u = solver(f.to(device, dtype))
 
     # Forward-error bound of a backward-stable solve: eps ‖f‖ ‖A⁻¹‖.
     tolerance = (
@@ -124,23 +125,22 @@ def test_single_eigenvector_is_solved_exactly(case, operator, selection, dtype):
         * f.abs().max()
         / smallest_nonzero_eigenvalue(solver)
     )
-    error = (u.double() - expected).abs().max()
+    error = (u.cpu().double() - expected).abs().max()
     assert error <= tolerance, f"max error {error:.2e} exceeds {tolerance:.2e}"
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("shift", [0.0, -5.0, 7.3])
 @pytest.mark.parametrize(
     "bc",
     [(Periodic(),), (Neumann(), Periodic()), (Neumann(), Neumann(), Periodic())],
     ids=lambda bc: "-".join(b.kind for b in bc),
 )
-def test_constant_mode(bc, shift, dtype):
+def test_constant_mode(bc, shift, dtype, device):
     # The constant is the m = 0 mode when no side is Dirichlet. With c = 0 it is
     # the null mode, so the zero-mean solution u = 0 is returned; otherwise u = f / c.
     shape = (8, 6, 5)[: len(bc)]
     solver = UniformGridSolver(shape, 1.0, bc, shift=shift)
-    f = torch.full(shape, 3.0, dtype=dtype)
+    f = torch.full(shape, 3.0, dtype=dtype, device=device)
 
     u = solver(f)
 

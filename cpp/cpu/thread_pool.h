@@ -14,7 +14,9 @@
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
+#include "../config.hpp"
+
+#ifdef ORTHEL_WINDOWS
 #include <process.h>
 #else
 #include <unistd.h>
@@ -24,7 +26,7 @@ namespace orthel {
 namespace detail {
 
 inline std::int64_t process_id() {
-#if defined(_WIN32)
+#ifdef ORTHEL_WINDOWS
   return static_cast<std::int64_t>(_getpid());
 #else
   return static_cast<std::int64_t>(getpid());

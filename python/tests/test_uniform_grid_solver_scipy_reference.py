@@ -7,8 +7,11 @@ import pytest
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 import torch
+from bounds import forward_tolerance
 from orthel.boundary import Dirichlet, Neumann, Periodic
 from orthel.uniform_grid_solver import UniformGridSolver
+
+pytestmark = pytest.mark.backends
 
 AXES = {
     "p": ("periodic", "periodic"),
@@ -117,7 +120,7 @@ def boundary_values(shape, kinds, grid, rng):
     return values
 
 
-def solver_bc(kinds, values):
+def solver_bc(kinds, values, dtype=torch.float64, device="cpu"):
     bc = []
     for axis_kinds, axis_values in zip(kinds, values):
         if axis_kinds[0] == "periodic":
@@ -125,7 +128,9 @@ def solver_bc(kinds, values):
             continue
         bc.append(
             tuple(
-                (Dirichlet if kind == "dirichlet" else Neumann)(torch.from_numpy(v))
+                (Dirichlet if kind == "dirichlet" else Neumann)(
+                    torch.from_numpy(v).to(device, dtype)
+                )
                 for kind, v in zip(axis_kinds, axis_values)
             )
         )
@@ -136,7 +141,7 @@ def singular(kinds, shift):
     return shift == 0 and not any("dirichlet" in k for k in kinds)
 
 
-def compare(shape, names, grid, shift, dtype=torch.float64, seed=0):
+def compare(shape, names, grid, shift, dtype=torch.float64, seed=0, device="cpu"):
     kinds = [AXES[name] for name in names]
     ndim = len(shape)
     coefficients = COEFFICIENTS[:ndim]
@@ -165,13 +170,13 @@ def compare(shape, names, grid, shift, dtype=torch.float64, seed=0):
     solver = UniformGridSolver(
         shape,
         LENGTHS[:ndim],
-        solver_bc(kinds, values),
+        solver_bc(kinds, values, dtype, device),
         coefficients=coefficients,
         shift=shift,
         grid=grid,
     )
     f = torch.from_numpy(np.stack(fs)).to(dtype)
-    u = solver(f).double().numpy()
+    u = solver(f.to(device)).cpu().double().numpy()
     expected = np.stack(refs)
 
     error = u - expected
@@ -180,7 +185,15 @@ def compare(shape, names, grid, shift, dtype=torch.float64, seed=0):
             (BATCH,) + (1,) * ndim
         )
     scale = max(np.abs(expected).max(), 1.0)
-    tolerance = (1e-10 if dtype == torch.float64 else 1e-4) * scale
+    # Forward error: condition number (from the small reference matrix, null
+    # mode excluded) times the backward error.
+    singular_values = np.linalg.svd(a_matrix.toarray(), compute_uv=False)
+    if singular(kinds, shift):
+        singular_values = singular_values[:-1]
+    condition = (
+        singular_values[0] / singular_values[-1] if singular_values.size else 1.0
+    )
+    tolerance = forward_tolerance(dtype, condition, scale)
     assert u.shape == expected.shape
     assert np.abs(error).max() <= tolerance, (
         f"max error {np.abs(error).max():.2e} > {tolerance:.2e}"
@@ -222,11 +235,12 @@ def _id(case):
 
 
 @pytest.mark.parametrize("case", CASES_1D + CASES_2D + CASES_3D, ids=_id)
-def test_matches_scipy_spsolve(case):
-    compare(*case)
+@pytest.mark.float64
+def test_matches_scipy_spsolve(case, device):
+    compare(*case, device=device)
 
 
 @pytest.mark.parametrize("grid", ["cell", "node"])
 @pytest.mark.parametrize("names", list(itertools.product(AXES, repeat=2)), ids="-".join)
-def test_matches_scipy_spsolve_float32(names, grid):
-    compare((5, 6), names, grid, 0.37, dtype=torch.float32)
+def test_matches_scipy_spsolve_float32(names, grid, device):
+    compare((5, 6), names, grid, 0.37, dtype=torch.float32, device=device)

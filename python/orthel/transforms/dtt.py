@@ -80,7 +80,7 @@ def _apply(op: str, x: torch.Tensor, dim: int, backend: Backend | None):
         )
     if backend is not None:
         check_backend(backend)
-    if x.shape[dim] == 0:  # torch.fft rejects empty transforms
+    if x.numel() == 0:  # torch.fft rejects empty tensors (on MPS, any)
         return x.clone()
     return dispatch(_IMPLEMENTATIONS, x, op, dim, backend=backend)
 

@@ -2,10 +2,11 @@
 
 The backend settings themselves are tested in test_backend.py.
 
-How each backend's transforms behave is tested in test_transforms.py, which
+How each backend's transforms behave is tested in test_transforms_dtt.py, which
 runs once per backend (see conftest.py).
 """
 
+import math
 import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 
@@ -13,6 +14,7 @@ import orthel.backend
 import orthel.transforms.dtt as D
 import pytest
 import torch
+from bounds import transform_tolerance
 from orthel.backend import (
     available_backends,
     get_backend,
@@ -37,16 +39,20 @@ def valid(op, n):
     return n >= 2 or not op.endswith("ct1")
 
 
+def valid_cases(ops, sizes):
+    """(op, n) pairs the transform is defined for: DCT-I needs n >= 2."""
+    return [(op, n) for op in ops for n in sizes if valid(op, n)]
+
+
 needs_mps = pytest.mark.skipif(
     not torch.backends.mps.is_available(), reason="no MPS device"
 )
 
 
-@pytest.fixture
-def backend():
-    """Overrides conftest's: these tests choose backends themselves, starting
-    from the default."""
-    yield None
+@pytest.fixture(autouse=True)
+def reset_backends():
+    """These tests set backends themselves: start each from the default."""
+    yield
     set_backend("auto")
 
 
@@ -242,10 +248,11 @@ def test_cpp_matches_torch(op, n, dtype):
 
     assert actual.dtype == dtype
     scale = expected.abs().max().clamp_min(1.0)
-    # Recursion steps add O(eps) each, but a direct sum over m points adds
-    # O(sqrt(m) eps): allow for that on the large odd sizes "auto" avoids.
-    direct = max(1.0, _cpp.max_direct_size(op, n) ** 0.5 / 8)
-    tol = (1e-13 if dtype == torch.float64 else 2e-6) * direct
+    # Recursion steps add O(eps) each (O(eps log n) overall), but a direct sum
+    # over m points adds O(sqrt(m) eps): allow for that on the large odd sizes
+    # "auto" avoids.
+    direct = max(1.0, _cpp.max_direct_size(op, n) ** 0.5 / math.log2(2 * n))
+    tol = transform_tolerance(dtype, n) * direct
     assert (actual.double() - expected).abs().max() <= tol * scale
 
 
@@ -253,14 +260,12 @@ def test_cpp_matches_torch(op, n, dtype):
 
 
 @needs_cpp
-@pytest.mark.parametrize("n", [1, 2, 3, 4, 7, 8, 16])
-@pytest.mark.parametrize("op", OPS)
+@pytest.mark.parametrize(("op", "n"), valid_cases(OPS, [1, 2, 3, 4, 7, 8, 16]))
 def test_cpp_transpose_is_matrix_transpose(op, n):
-    if not valid(op, n):
-        pytest.skip("DCT-I needs at least 2 points")
     eye = torch.eye(n, dtype=torch.float64)
     matrix = getattr(D, op)(eye, 0, backend="torch")
-    assert torch.allclose(_cpp.dtt(eye, 0, op, True), matrix.T, rtol=0, atol=1e-13)
+    tol = transform_tolerance(torch.float64, n) * matrix.abs().max().item()
+    assert torch.allclose(_cpp.dtt(eye, 0, op, True), matrix.T, rtol=0, atol=tol)
 
 
 @needs_cpp
@@ -282,7 +287,8 @@ def test_concurrent_python_threads_get_correct_results():
     with ThreadPoolExecutor(8) as executor:
         results = list(executor.map(lambda x: D.dct2(x, backend="cpp"), inputs))
     for actual, want in zip(results, expected):
-        assert (actual - want).abs().max() <= 1e-12 * want.abs().max()
+        tol = transform_tolerance(torch.float64, want.shape[-1])
+        assert (actual - want).abs().max() <= tol * want.abs().max()
 
 
 def _dct2_in_child(x):
@@ -346,3 +352,18 @@ def test_cpp_op_passes_opcheck_on_strided_inputs(op):
         x = x.detach().requires_grad_()
         torch.library.opcheck(_cpp.dtt, (x, 1, op, False))
         torch.library.opcheck(_cpp.dtt, (x, 0, op, True))
+
+
+@needs_cpp
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32], ids=str)
+@pytest.mark.parametrize(("op", "n"), valid_cases(OPS, [8, 13, 16, 24, 100, 1024]))
+def test_cpp_matches_torch_on_full_blocks(op, n, dtype):
+    # 19 lines: two full blocks of 8 (tiled gather and scatter where the lines
+    # are contiguous, for float32 on NEON) and 3 left over; n not a multiple of 8 leaves a partial
+    # tile. Also along the first dimension, where lines are strided.
+    x = random((19, n))
+    tol = transform_tolerance(dtype, n)
+    for dim, data in ((1, x), (0, x.t().contiguous())):
+        expected = getattr(D, op)(data, dim, backend="torch")
+        actual = getattr(D, op)(data.to(dtype), dim, backend="cpp").double()
+        assert (actual - expected).abs().max() <= tol * expected.abs().max()

@@ -19,8 +19,12 @@ PyTorch autograd support, and work with `torch.compile` where practical.
   `torch.fft`, any device) and `"cpp"` (`_cpp.py`, CPU), and dispatches to one.
 - `cpp/`: the C++ backend, built by `CMakeLists.txt` into
   `orthel.transforms._dtt`. `module.cpp` holds the nanobind bindings;
-  `cpp/cpu/` holds CPU-only code: the DCT/DST kernels (`dtt.hpp`, no FFT)
-  and the thread pool they run on (`thread_pool.h`).
+  `cpp/cpu/` holds CPU-only code: the DCT/DST kernels (`dtt.hpp`, no FFT),
+  their fixed-size codelets (`dtt_codelets.hpp`), both written with Highway
+  (fetched by CMake), and the thread pool they run on (`thread_pool.h`). `cpp/math_constants.hpp` holds shared constants
+  such as pi; don't hard-code them. `cpp/config.hpp` detects the compiler,
+  OS and hardware as `ORTHEL_*` macros; check those instead of raw
+  compiler macros.
 - `python/tests/`: unit tests collected by pytest.
 - `python/tests/integration/`: grid-convergence studies not collected by pytest.
 - `benchmarks/`: timing scripts, not collected by pytest.
@@ -50,29 +54,23 @@ uv build
 
 `uv sync` and `uv run` rebuild the C++ extension when files in `cpp/`,
 `CMakeLists.txt` or `pyproject.toml` change; a C++ compiler and CMake are
-needed. New C++ transforms must match the `"torch"` backend, and the
-transform tests run against every available backend.
+needed. New C++ transforms must match the `"torch"` backend.
 
 Docstrings in `python/orthel/` use Google style (`Args:`, `Returns:`,
 `Raises:`), checked by ruff's pydocstyle rules with the Google convention.
 Tests and examples are exempt.
 
-Unit tests live in `python/tests/`. Integration convergence studies are excluded
-from pytest and run directly:
+## Testing
+
+Before adding or changing tests, read:
+
+- `.agents/testing.md`: where tests go, running numerical tests on every
+  device and backend, and numerical assertions.
+- `.agents/numerics.md`: error measures, gradient checks, adversarial inputs,
+  and references for solvers, transforms, and backends.
+
+Integration convergence studies are excluded from pytest and run directly:
 
 ```sh
 uv run python python/tests/integration/convergence.py
 ```
-
-## Testing expectations
-
-tests for transforms and solvers should be tested in several ways
-1. relative forward error against known solutions. I.e., cases where an analytical solution is known.
-2. relative backwards error against challenging cases without known analytical solutions.
-3. compare against scipy references when useful.
-4. test different dimensions, data types, boundary types, and autograd paths.
-
-Do not use dense matrices for production transforms or solvers unless the
-operation is explicitly small or intended as a test reference.
-
-Run the full pytest suite after package or solver changes. New features should always be tested.

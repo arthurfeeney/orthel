@@ -1,5 +1,6 @@
 import pytest
 import torch
+from bounds import real
 from orthel.boundary import Dirichlet, Neumann, Periodic, parse_bc
 from orthel.uniform_grid_solver import UniformGridSolver
 
@@ -54,21 +55,24 @@ def test_parse_bc_rejects_invalid(bc, error, match):
         parse_bc(bc, 2)
 
 
-def test_solver_uses_values_given_at_construction():
+@pytest.mark.backends
+def test_solver_uses_values_given_at_construction(device):
     # A 1D Dirichlet problem u'' = 0 with u(0) = 1, u(1) = 3 is linear.
     solver = UniformGridSolver((8,), 1.0, [(Dirichlet(1.0), Dirichlet(3.0))])
-    x = solver.coords(dtype=torch.float64)[0]
+    x = solver.coords(dtype=real(device), device=device)[0]
 
-    u = solver(torch.zeros(8, dtype=torch.float64))
+    u = solver(torch.zeros(8, dtype=real(device), device=device))
 
     torch.testing.assert_close(u, 1 + 2 * x)
 
 
-def test_call_bc_replaces_values():
+@pytest.mark.backends
+def test_call_bc_replaces_values(device):
     solver = UniformGridSolver((8,), 1.0, [(Dirichlet(1.0), Dirichlet(3.0))])
-    x = solver.coords(dtype=torch.float64)[0]
+    x = solver.coords(dtype=real(device), device=device)[0]
 
-    u = solver(torch.zeros(8, dtype=torch.float64), [(Dirichlet(-1.0), Dirichlet(1.0))])
+    zeros = torch.zeros(8, dtype=real(device), device=device)
+    u = solver(zeros, [(Dirichlet(-1.0), Dirichlet(1.0))])
 
     torch.testing.assert_close(u, -1 + 2 * x)
 

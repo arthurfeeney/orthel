@@ -2,6 +2,13 @@ import math
 
 import pytest
 import torch
+from bounds import (
+    backward_tolerance,
+    discretization_bound,
+    operator_norm,
+    real,
+    stencil_tolerance,
+)
 from orthel.boundary import Dirichlet, Neumann, Periodic
 from orthel.mac_operators import (
     mac_curl,
@@ -11,13 +18,14 @@ from orthel.mac_operators import (
 )
 from orthel.uniform_grid_solver import UniformGridSolver
 
+pytestmark = pytest.mark.backends
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_divergence_of_gradient_is_periodic_laplacian(dtype):
+
+def test_divergence_of_gradient_is_periodic_laplacian(dtype, device):
     bc = (Periodic(), Periodic())
     spacing = (0.5, 0.25)
     dy, dx = spacing
-    grid = torch.randn(2, 4, 5, dtype=dtype)
+    grid = torch.randn(2, 4, 5, dtype=dtype, device=device)
 
     # div(grad(grid)) == laplacian(grid)
     facex, facey = mac_gradient(grid, spacing, bc)
@@ -36,11 +44,10 @@ def test_divergence_of_gradient_is_periodic_laplacian(dtype):
     )
 
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_curl_of_gradient_is_zero(dtype):
+def test_curl_of_gradient_is_zero(dtype, device):
     bc = (Periodic(), Periodic())
     spacing = (0.5, 0.25)
-    grid = torch.randn(2, 4, 5, dtype=dtype)
+    grid = torch.randn(2, 4, 5, dtype=dtype, device=device)
 
     facex, facey = mac_gradient(grid, spacing, bc)
     result = mac_curl(facex, facey, spacing, bc)
@@ -54,12 +61,11 @@ def test_curl_of_gradient_is_zero(dtype):
     )
 
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_divergence_of_vel_from_streamfunction_is_zero(dtype):
+def test_divergence_of_vel_from_streamfunction_is_zero(dtype, device):
     bc = (Periodic(), Periodic())
     spacing = (0.5, 0.25)
 
-    streamfunction = torch.randn(2, 4, 5, dtype=dtype)
+    streamfunction = torch.randn(2, 4, 5, dtype=dtype, device=device)
     facex, facey = mac_vel_from_streamfunction(streamfunction, spacing, bc)
     result = mac_divergence(facex, facey, spacing, bc)
 
@@ -72,11 +78,10 @@ def test_divergence_of_vel_from_streamfunction_is_zero(dtype):
     )
 
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_neumann_gradient_has_zero_normal_wall_faces(dtype):
+def test_neumann_gradient_has_zero_normal_wall_faces(dtype, device):
     bc = (Neumann(), Neumann())
     spacing = (0.5, 0.25)
-    grid = torch.randn(2, 4, 5, dtype=dtype)
+    grid = torch.randn(2, 4, 5, dtype=dtype, device=device)
 
     facex, facey = mac_gradient(grid, spacing, bc)
 
@@ -86,12 +91,11 @@ def test_neumann_gradient_has_zero_normal_wall_faces(dtype):
     assert torch.equal(facey[..., -1, :], torch.zeros_like(facey[..., -1, :]))
 
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_mixed_dirichlet_gradient_uses_ghost_faces(dtype):
+def test_mixed_dirichlet_gradient_uses_ghost_faces(dtype, device):
     spacing = (0.5, 0.25)
     dy, dx = spacing
     bc = ((Neumann(), Dirichlet()), (Dirichlet(), Neumann()))
-    grid = torch.full((2, 4, 5), 3.0, dtype=dtype)
+    grid = torch.full((2, 4, 5), 3.0, dtype=dtype, device=device)
 
     facex, facey = mac_gradient(grid, spacing, bc)
 
@@ -112,13 +116,12 @@ def test_mixed_dirichlet_gradient_uses_ghost_faces(dtype):
     )
 
 
-@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_periodic_divergence_uses_neighboring_wraps(dtype):
+def test_periodic_divergence_uses_neighboring_wraps(dtype, device):
     spacing = (0.5, 0.25)
     dy, dx = spacing
     bc = (Periodic(), Periodic())
-    facex = torch.randn(2, 4, 5, dtype=dtype)
-    facey = torch.randn(2, 4, 5, dtype=dtype)
+    facex = torch.randn(2, 4, 5, dtype=dtype, device=device)
+    facey = torch.randn(2, 4, 5, dtype=dtype, device=device)
 
     result = mac_divergence(facex, facey, spacing, bc)
     expected = (facex.roll(-1, -1) - facex) / dx + (facey.roll(-1, -2) - facey) / dy
@@ -158,9 +161,13 @@ def _node_shape(bc, ny, nx):
     return (ny if py else ny + 1, nx if px else nx + 1)
 
 
-def _random(shape, dtype, seed=0):
+def _random(shape, dtype, seed=0, device="cpu"):
     generator = torch.Generator().manual_seed(seed)
-    return torch.randn(shape, dtype=torch.float64, generator=generator).to(dtype)
+    return (
+        torch.randn(shape, dtype=torch.float64, generator=generator)
+        .to(dtype)
+        .to(device)
+    )
 
 
 def _assert_zero(result, scale, dtype):
@@ -169,11 +176,10 @@ def _assert_zero(result, scale, dtype):
     assert error <= tolerance, f"max |result| {error:.2e} > {tolerance:.2e}"
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("name", BOUNDARIES)
-def test_curl_of_gradient_is_zero_for_all_boundaries(name, dtype):
+def test_curl_of_gradient_is_zero_for_all_boundaries(name, dtype, device):
     bc = BOUNDARIES[name]
-    phi = _random((2, 6, 7), dtype)
+    phi = _random((2, 6, 7), dtype, device=device)
 
     facex, facey = mac_gradient(phi, SPACING, bc)
     result = mac_curl(facex, facey, SPACING, bc)
@@ -183,11 +189,12 @@ def test_curl_of_gradient_is_zero_for_all_boundaries(name, dtype):
     _assert_zero(result, 20 / min(SPACING) ** 2, dtype)
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("name", BOUNDARIES)
-def test_divergence_of_vel_from_streamfunction_is_zero_for_all_boundaries(name, dtype):
+def test_divergence_of_vel_from_streamfunction_is_zero_for_all_boundaries(
+    name, dtype, device
+):
     bc = BOUNDARIES[name]
-    psi = _random((2, *_node_shape(bc, 6, 7)), dtype)
+    psi = _random((2, *_node_shape(bc, 6, 7)), dtype, device=device)
 
     facex, facey = mac_vel_from_streamfunction(psi, SPACING, bc)
     result = mac_divergence(facex, facey, SPACING, bc)
@@ -197,10 +204,10 @@ def test_divergence_of_vel_from_streamfunction_is_zero_for_all_boundaries(name, 
 
 
 @pytest.mark.parametrize("name", ["dirichlet", "periodic_x", "periodic_y"])
-def test_streamfunction_constant_on_walls_has_no_wall_flux(name):
+def test_streamfunction_constant_on_walls_has_no_wall_flux(name, device):
     bc = BOUNDARIES[name]
     py, px = _periodic(bc)
-    psi = _random(_node_shape(bc, 6, 7), torch.float64)
+    psi = _random(_node_shape(bc, 6, 7), real(device), device=device)
     if not py:
         psi[0] = 1.5
         psi[-1] = -0.5
@@ -222,12 +229,12 @@ def test_streamfunction_constant_on_walls_has_no_wall_flux(name):
 
 
 @pytest.mark.parametrize("name", BOUNDARIES)
-def test_curl_of_vel_from_streamfunction_is_node_laplacian(name):
+def test_curl_of_vel_from_streamfunction_is_node_laplacian(name, device):
     # curl(curl psi) = -Δpsi with the 5-point node stencil, on interior nodes.
     bc = BOUNDARIES[name]
     py, px = _periodic(bc)
     dy, dx = SPACING
-    psi = _random((3, *_node_shape(bc, 5, 6)), torch.float64)
+    psi = _random((3, *_node_shape(bc, 5, 6)), real(device), device=device)
 
     facex, facey = mac_vel_from_streamfunction(psi, SPACING, bc)
     result = mac_curl(facex, facey, SPACING, bc)
@@ -241,7 +248,8 @@ def test_curl_of_vel_from_streamfunction_is_node_laplacian(name):
     laplacian = (
         padded[..., 2:, 1:-1] - 2 * center + padded[..., :-2, 1:-1]
     ) / dy**2 + (padded[..., 1:-1, 2:] - 2 * center + padded[..., 1:-1, :-2]) / dx**2
-    torch.testing.assert_close(result, -laplacian, rtol=1e-12, atol=1e-12)
+    tol = stencil_tolerance(real(device), (dy, dx), psi.abs().max().item())
+    torch.testing.assert_close(result, -laplacian, rtol=0, atol=tol)
 
 
 SOLVER_BOUNDARIES = {
@@ -254,31 +262,28 @@ SOLVER_BOUNDARIES = {
 }
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize("name", SOLVER_BOUNDARIES)
-def test_divergence_of_gradient_inverts_solver(name, dtype):
+def test_divergence_of_gradient_inverts_solver(name, dtype, device):
     # gradient must use the boundary values the solver lifted into f.
     bc = SOLVER_BOUNDARIES[name]
     solver = UniformGridSolver((6, 7), (1.8, 1.4), bc)
-    f = _random((2, 6, 7), dtype)
+    f = _random((2, 6, 7), dtype, device=device)
 
     phi = solver(f)
     facex, facey = mac_gradient(phi, solver.spacings, bc)
     result = mac_divergence(facex, facey, solver.spacings, bc)
 
-    # Round-off from the solve, amplified by the 1/h^2 stencil: up to a few
-    # hundred eps on these small grids, depending on the transform backend.
-    scale = 1e3
-    tolerance = scale * torch.finfo(dtype).eps * f.abs().max().item()
+    # D G phi - f is the residual of the solve, bounded by its backward error.
+    tolerance = backward_tolerance(dtype, operator_norm(solver.spacings), phi, f)
     torch.testing.assert_close(result, f, rtol=0, atol=tolerance)
 
 
-def test_gradient_uses_tensor_boundary_values():
+def test_gradient_uses_tensor_boundary_values(device):
     dy, dx = SPACING
-    g_low = torch.linspace(0.0, 1.0, 4, dtype=torch.float64)  # along y
-    q_high = torch.linspace(-1.0, 2.0, 5, dtype=torch.float64)  # along x
+    g_low = torch.linspace(0.0, 1.0, 4, dtype=real(device), device=device)  # along y
+    q_high = torch.linspace(-1.0, 2.0, 5, dtype=real(device), device=device)  # along x
     bc = ((Neumann(), Neumann(q_high)), (Dirichlet(g_low), Neumann()))
-    phi = _random((4, 5), torch.float64)
+    phi = _random((4, 5), real(device), device=device)
 
     facex, facey = mac_gradient(phi, SPACING, bc)
 
@@ -292,8 +297,9 @@ def _convergence_rates(errors):
     return [math.log2(a / b) for a, b in zip(errors, errors[1:])]
 
 
+@pytest.mark.float64
 @pytest.mark.parametrize("name", ["dirichlet", "periodic_x", "periodic"])
-def test_vel_from_streamfunction_and_curl_are_second_order(name):
+def test_vel_from_streamfunction_and_curl_are_second_order(name, device):
     # Analytic psi on nodes against analytic face velocities and node vorticity.
     # A half-cell placement error would show up as first-order convergence.
     bc = BOUNDARIES[name]
@@ -314,10 +320,10 @@ def test_vel_from_streamfunction_and_curl_are_second_order(name):
     for n in (16, 32, 64):
         ny, nx = n, 2 * n
         dy, dx = ly / ny, lx / nx
-        y_nodes = torch.arange(ny + (not py), dtype=torch.float64) * dy
-        x_nodes = torch.arange(nx + (not px), dtype=torch.float64) * dx
-        y_cells = (torch.arange(ny, dtype=torch.float64) + 0.5) * dy
-        x_cells = (torch.arange(nx, dtype=torch.float64) + 0.5) * dx
+        y_nodes = torch.arange(ny + (not py), dtype=torch.float64, device=device) * dy
+        x_nodes = torch.arange(nx + (not px), dtype=torch.float64, device=device) * dx
+        y_cells = (torch.arange(ny, dtype=torch.float64, device=device) + 0.5) * dy
+        x_cells = (torch.arange(nx, dtype=torch.float64, device=device) + 0.5) * dx
 
         nodes = psi(y_nodes[:, None], x_nodes[None, :])
         facex, facey = mac_vel_from_streamfunction(nodes, (dy, dx), bc)
@@ -337,15 +343,16 @@ def test_vel_from_streamfunction_and_curl_are_second_order(name):
 
     assert min(_convergence_rates(vel_errors)) > 1.9, vel_errors
     assert min(_convergence_rates(curl_errors)) > 1.9, curl_errors
-    assert vel_errors[-1] / (ky + kx) < 1e-3
-    assert curl_errors[-1] / (ky**2 + kx**2) < 1e-3
+    h, k = max(dy, dx), max(ky, kx)  # the finest grid
+    assert vel_errors[-1] <= (ky + kx) * discretization_bound(k, h)
+    assert curl_errors[-1] <= (ky**2 + kx**2) * discretization_bound(k, h)
 
 
 @pytest.mark.parametrize("name", ["dirichlet", "neumann", "periodic_y"])
-def test_single_cell_wall_axis(name):
+def test_single_cell_wall_axis(name, device):
     bc = BOUNDARIES[name]
     py, px = _periodic(bc)
-    psi = _random(_node_shape(bc, 4, 1), torch.float64)
+    psi = _random(_node_shape(bc, 4, 1), real(device), device=device)
 
     facex, facey = mac_vel_from_streamfunction(psi, SPACING, bc)
     assert facex.shape == (4, 2)
@@ -353,38 +360,66 @@ def test_single_cell_wall_axis(name):
     assert mac_curl(facex, facey, SPACING, bc).shape == (4 if py else 3, 0)
 
 
-def test_curl_rejects_mismatched_periodic_faces():
+def test_curl_rejects_mismatched_periodic_faces(device):
     bc = (Periodic(), Periodic())
     with pytest.raises(ValueError, match="spatial shape"):
-        mac_curl(torch.randn(1, 4), torch.randn(2, 4), 1.0, bc)
+        mac_curl(
+            torch.randn(1, 4, device=device), torch.randn(2, 4, device=device), 1.0, bc
+        )
     with pytest.raises(ValueError, match="facex"):
-        mac_curl(torch.randn(4, 5), torch.randn(5, 4), 1.0, bc)
+        mac_curl(
+            torch.randn(4, 5, device=device), torch.randn(5, 4, device=device), 1.0, bc
+        )
     with pytest.raises(ValueError, match="batch"):
-        mac_curl(torch.randn(2, 4, 4), torch.randn(3, 4, 4), 1.0, bc)
+        mac_curl(
+            torch.randn(2, 4, 4, device=device),
+            torch.randn(3, 4, 4, device=device),
+            1.0,
+            bc,
+        )
 
 
-def test_vel_from_streamfunction_rejects_too_few_wall_nodes():
+def test_vel_from_streamfunction_rejects_too_few_wall_nodes(device):
     with pytest.raises(ValueError, match="at least 2 nodes"):
-        mac_vel_from_streamfunction(torch.randn(1, 4), 1.0, (Dirichlet(), Dirichlet()))
+        mac_vel_from_streamfunction(
+            torch.randn(1, 4, device=device), 1.0, (Dirichlet(), Dirichlet())
+        )
 
 
+@pytest.mark.float64
 @pytest.mark.parametrize("name", BOUNDARIES)
-def test_operators_gradcheck(name):
+def test_operators_gradcheck(name, device):
     bc = BOUNDARIES[name]
     py, px = _periodic(bc)
     ny, nx = 3, 4
-    phi = _random((2, ny, nx), torch.float64).requires_grad_()
-    psi = _random((2, *_node_shape(bc, ny, nx)), torch.float64).requires_grad_()
-    facex = _random((2, ny, nx if px else nx + 1), torch.float64).requires_grad_()
-    facey = _random((2, ny if py else ny + 1, nx), torch.float64).requires_grad_()
+    phi = _random((2, ny, nx), torch.float64, device=device).requires_grad_()
+    psi = _random(
+        (2, *_node_shape(bc, ny, nx)), torch.float64, device=device
+    ).requires_grad_()
+    facex = _random(
+        (2, ny, nx if px else nx + 1), torch.float64, device=device
+    ).requires_grad_()
+    facey = _random(
+        (2, ny if py else ny + 1, nx), torch.float64, device=device
+    ).requires_grad_()
 
     assert torch.autograd.gradcheck(lambda p: mac_gradient(p, SPACING, bc), (phi,))
+    assert torch.autograd.gradgradcheck(lambda p: mac_gradient(p, SPACING, bc), (phi,))
     assert torch.autograd.gradcheck(
+        lambda p: mac_vel_from_streamfunction(p, SPACING, bc), (psi,)
+    )
+    assert torch.autograd.gradgradcheck(
         lambda p: mac_vel_from_streamfunction(p, SPACING, bc), (psi,)
     )
     assert torch.autograd.gradcheck(
         lambda a, b: mac_divergence(a, b, SPACING, bc), (facex, facey)
     )
+    assert torch.autograd.gradgradcheck(
+        lambda a, b: mac_divergence(a, b, SPACING, bc), (facex, facey)
+    )
     assert torch.autograd.gradcheck(
+        lambda a, b: mac_curl(a, b, SPACING, bc), (facex, facey)
+    )
+    assert torch.autograd.gradgradcheck(
         lambda a, b: mac_curl(a, b, SPACING, bc), (facex, facey)
     )

@@ -20,10 +20,10 @@ needs_cpp = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def backend():
-    """Overrides conftest's: these tests set backends themselves."""
-    yield None
+@pytest.fixture(autouse=True)
+def reset_backends():
+    """These tests set backends themselves: start each from the default."""
+    yield
     set_backend("auto")
 
 

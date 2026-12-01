@@ -19,6 +19,8 @@ build-backend = "scikit_build_core.build"
 minimum-version = "build-system.requires"
 wheel.packages = ["python/orthel"]
 cmake.build-type = "Release"
+# Keep the build tree (and the downloaded Highway) between builds.
+build-dir = "build/{wheel_tag}"
 
 [tool.uv]
 # Rebuild the C++ extension when its sources change.

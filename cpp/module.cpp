@@ -101,5 +101,7 @@ NB_MODULE(_dtt, m) {
         "Apply transform `op` (or its transpose) along `axis` into `output`.");
   m.def("max_direct_size", &max_direct_size, nb::arg("op"), nb::arg("n"),
         "Largest odd-size direct sum in the plan for `op` on `n` points.");
-  m.attr("lanes") = orthel::kLanes;
+  // Lines per block.
+  m.attr("block_float32") = orthel::detail::width<float>();
+  m.attr("block_float64") = orthel::detail::width<double>();
 }

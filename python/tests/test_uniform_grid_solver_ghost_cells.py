@@ -3,9 +3,12 @@ import math
 
 import pytest
 import torch
+from bounds import condition_number, forward_tolerance, real, stencil_tolerance
 from orthel.boundary import Dirichlet, Neumann, Periodic
 from orthel.uniform_grid_solver import UniformGridSolver
 from test_uniform_grid_solver import CASES, OPERATORS, apply_operator, random_bc
+
+pytestmark = pytest.mark.backends
 
 WALL_TYPES = [
     Neumann(),
@@ -53,19 +56,27 @@ def remove_mean(solver, x):
 
 
 @pytest.mark.parametrize("case", CASES, ids=_case_id)
-def test_standard_ghost_cells_match_stencil_oracle(case):
+def test_standard_ghost_cells_match_stencil_oracle(case, device):
     # The default ghost cells are the ones the independent oracle in
     # test_uniform_grid_solver uses.
     shape, lengths, bc = case
+    dtype = real(device)
     solver = UniformGridSolver(shape, lengths, bc)
     generator = torch.Generator().manual_seed(0)
-    u = torch.randn(2, *shape, dtype=torch.float64, generator=generator)
-    boundaries = random_bc(solver, (2,), torch.float64, generator)
+    u = torch.randn(2, *shape, dtype=dtype, generator=generator).to(device)
+    boundaries = random_bc(solver, (2,), dtype, generator, device)
 
     ghosts = solver.ghost_cells(u, bc=boundaries)
 
+    # Ghosts are at most |u| plus twice a boundary value (Dirichlet: 2g - u).
+    values = [s.value for b in boundaries if isinstance(b, tuple) for s in b]
+    largest = max([u.abs().max().item()] + [v.abs().max().item() for v in values])
+    tol = stencil_tolerance(dtype, solver.spacings, 3 * largest)
     torch.testing.assert_close(
-        apply_with_ghosts(solver, u, ghosts), apply_operator(solver, u, boundaries)
+        apply_with_ghosts(solver, u, ghosts),
+        apply_operator(solver, u, boundaries),
+        rtol=0,
+        atol=tol,
     )
 
 
@@ -76,13 +87,12 @@ OPERATOR_CASES = [
 ]
 
 
-@pytest.mark.parametrize("dtype", DTYPES, ids=str)
 @pytest.mark.parametrize(
     "operator_case",
     OPERATOR_CASES,
     ids=lambda oc: f"{_case_id(oc[0])}-a{'_'.join(map(str, oc[1]))}-c{oc[2]}",
 )
-def test_solution_satisfies_stencil_with_its_ghost_cells(operator_case, dtype):
+def test_solution_satisfies_stencil_with_its_ghost_cells(operator_case, dtype, device):
     # Padding the solution with ghost_cells and applying the stencil gives back
     # f, with a normwise backward error at rounding level.
     (shape, lengths, bc), coefficients, shift = operator_case
@@ -90,8 +100,8 @@ def test_solution_satisfies_stencil_with_its_ghost_cells(operator_case, dtype):
         shape, lengths, bc, coefficients=coefficients, shift=shift
     )
     generator = torch.Generator().manual_seed(1)
-    f = torch.randn(2, *shape, dtype=dtype, generator=generator)
-    boundaries = random_bc(solver, (2,), dtype, generator)
+    f = torch.randn(2, *shape, dtype=dtype, generator=generator).to(device)
+    boundaries = random_bc(solver, (2,), dtype, generator, device)
 
     u = solver(f, boundaries)
 
@@ -117,9 +127,9 @@ def quadratic_gradient(x, y):
     return 0.3 + x - 0.4 * y, -0.7 - 0.4 * x + 1.6 * y
 
 
-def exact_bc(solver, solution, gradient):
+def exact_bc(solver, solution, gradient, device="cpu"):
     """The solver's boundaries with the values of a 2D solution."""
-    xs = solver.coords(dtype=torch.float64)
+    xs = solver.coords(dtype=torch.float64, device=device)
     bc = []
     for axis, sides in enumerate(solver.boundary_types):
         if sides[0] == "periodic":
@@ -129,7 +139,9 @@ def exact_bc(solver, solution, gradient):
         for side, kind in enumerate(sides):
             face = list(xs)
             face[axis] = torch.tensor(
-                [0.0 if side == 0 else solver.lengths[axis]], dtype=torch.float64
+                [0.0 if side == 0 else solver.lengths[axis]],
+                dtype=torch.float64,
+                device=device,
             )
             x, y = torch.meshgrid(*face, indexing="ij")
             if kind == "dirichlet":
@@ -144,26 +156,33 @@ def exact_bc(solver, solution, gradient):
 @pytest.mark.parametrize(
     "bc", list(itertools.product(WALL_TYPES, repeat=2)), ids=_bc_id
 )
-def test_quadratic_solution(bc):
+@pytest.mark.float64
+def test_quadratic_solution(bc, device):
     # With a constant f, the Neumann ghost is exact for a quadratic because
     # ∂³u/∂n³ = 0, so the discrete solution matches it to rounding. The
     # Dirichlet ghost is off by (h²/4) ∂²u/∂n².
     coefficients = (2.0, 0.5)
     solver = UniformGridSolver((24, 18), (1.0, 1.5), bc, coefficients=coefficients)
-    x, y = torch.meshgrid(*solver.coords(dtype=torch.float64), indexing="ij")
+    coords = solver.coords(dtype=torch.float64, device=device)
+    x, y = torch.meshgrid(*coords, indexing="ij")
     expected = quadratic(x, y)
     f = torch.full_like(expected, coefficients[0] * 1.0 + coefficients[1] * 1.6)
 
-    u = solver(f, exact_bc(solver, quadratic, quadratic_gradient))
+    u = solver(f, exact_bc(solver, quadratic, quadratic_gradient, device))
 
     error = u - expected
     if has_null_mode(solver):
         error = remove_mean(solver, error)
     error = error.abs().max().item()
+    condition = condition_number(
+        solver.shape, solver.spacings, solver.boundary_types, coefficients=coefficients
+    )
+    tolerance = forward_tolerance(torch.float64, condition, expected.abs().max().item())
     if not any("dirichlet" in b for b in solver.boundary_types):
-        assert error <= 1e-11, f"max error {error:.2e}"
+        assert error <= tolerance, f"max error {error:.2e}"
     else:
-        assert error > 1e-4, (
+        # The O(h^2) ghost-cell error must stand far above rounding.
+        assert error > 100 * tolerance, (
             "standard Dirichlet ghost should not be exact for quadratics"
         )
 
@@ -191,26 +210,27 @@ def trig_solution(lengths, bc):
     return solution, gradient, ks
 
 
-def solve_manufactured(bc, coefficients, shift, n):
+def solve_manufactured(bc, coefficients, shift, n, device="cpu"):
     lengths = (1.0, 1.5)
     solver = UniformGridSolver(
         (n, 3 * n // 2), lengths, bc, coefficients=coefficients, shift=shift
     )
     solution, gradient, ks = trig_solution(lengths, solver.boundary_types)
-    x, y = torch.meshgrid(*solver.coords(dtype=torch.float64), indexing="ij")
+    coords = solver.coords(dtype=torch.float64, device=device)
+    x, y = torch.meshgrid(*coords, indexing="ij")
     expected = solution(x, y)
     f = (shift - coefficients[0] * ks[0] ** 2 - coefficients[1] * ks[1] ** 2) * expected
-    boundaries = exact_bc(solver, solution, gradient)
+    boundaries = exact_bc(solver, solution, gradient, device)
     u = solver(f, boundaries)
 
     # ∂u/∂x on every x-face, using the ghost cells across the walls.
     low, high = solver.ghost_cells(u, f, boundaries)[0]
     padded = torch.cat([low, u, high], dim=0)
     du = (padded[1:] - padded[:-1]) / solver.spacings[0]
-    x_faces = torch.arange(n + 1, dtype=torch.float64) * solver.spacings[0]
-    xf, yf = torch.meshgrid(
-        x_faces, solver.coords(dtype=torch.float64)[1], indexing="ij"
+    x_faces = (
+        torch.arange(n + 1, dtype=torch.float64, device=device) * solver.spacings[0]
     )
+    xf, yf = torch.meshgrid(x_faces, coords[1], indexing="ij")
     if solver.boundary_types[0][0] == "periodic":
         du, xf, yf = du[:-1], xf[:-1], yf[:-1]
     return (u - expected).abs().max().item(), (
@@ -229,11 +249,14 @@ CONVERGENCE_CASES = [
 @pytest.mark.parametrize(
     "case", CONVERGENCE_CASES, ids=lambda c: f"{_bc_id(c[0])}-c{c[2]}"
 )
-def test_convergence_order(case):
+@pytest.mark.float64
+def test_convergence_order(case, device):
     # The solution is second order, and so is the gradient across the walls
     # except where two Dirichlet walls meet.
     bc, coefficients, shift = case
-    errors = [solve_manufactured(bc, coefficients, shift, n) for n in (32, 64, 128)]
+    errors = [
+        solve_manufactured(bc, coefficients, shift, n, device) for n in (32, 64, 128)
+    ]
     u_rates = [math.log2(a[0] / b[0]) for a, b in zip(errors, errors[1:])]
     du_rates = [math.log2(a[1] / b[1]) for a, b in zip(errors, errors[1:])]
 
@@ -259,15 +282,19 @@ def test_convergence_order(case):
     ],
     ids=_bc_id,
 )
-def test_boundary_value_gradcheck(bc):
+@pytest.mark.float64
+def test_boundary_value_gradcheck(bc, device):
     solver = UniformGridSolver(
         (6, 5), (1.0, 1.5), bc, coefficients=(2.0, 0.5), shift=-3.0
     )
     generator = torch.Generator().manual_seed(3)
-    f = torch.randn(6, 5, dtype=torch.float64, generator=generator, requires_grad=True)
+    f = torch.randn(6, 5, dtype=torch.float64, generator=generator)
+    f = f.to(device).requires_grad_()
     walls = [
         (axis, pair)
-        for axis, pair in enumerate(random_bc(solver, (), torch.float64, generator))
+        for axis, pair in enumerate(
+            random_bc(solver, (), torch.float64, generator, device)
+        )
         if isinstance(pair, tuple)
     ]
     values = [side.value.requires_grad_() for _, pair in walls for side in pair]
@@ -279,6 +306,7 @@ def test_boundary_value_gradcheck(bc):
         return solver(f, bc)
 
     assert torch.autograd.gradcheck(solve, (f, *values))
+    assert torch.autograd.gradgradcheck(solve, (f, *values))
 
 
 def test_invalid_ghost_rule_raises():
