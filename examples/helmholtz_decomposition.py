@@ -6,7 +6,7 @@ Helmholtz decompisition has an "interesting" dilational part.
 
 Run from the project root with
 
-    uv run --group examples python examples/helmholtz.py
+    uv run --group examples python examples/helmholtz_decomposition.py
 
 Use ``--time-index 1`` to select a different time record, or ``--save`` to
 write the plot to a file instead of showing it.
@@ -21,7 +21,7 @@ import numpy as np
 import torch
 from matplotlib.colors import LogNorm
 from orthel.boundary import Dirichlet, Neumann
-from orthel.helmholtz import helmholtz
+from orthel.helmholtz_decomposition import helmholtz_decomposition
 from orthel.mac_operators import mac_divergence, mac_gradient
 
 DEFAULT_DATA = Path("data/bubbleml-case-twall-70.hdf5")
@@ -67,7 +67,7 @@ def main():
         (Neumann(), Neumann()),  # x-axis
     )
 
-    psi, pressure = helmholtz(
+    psi, pressure = helmholtz_decomposition(
         ux,
         uy,
         lengths=lengths,

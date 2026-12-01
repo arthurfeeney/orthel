@@ -11,7 +11,7 @@ from bounds import (
     real,
 )
 from orthel.boundary import Dirichlet, Neumann, Periodic
-from orthel.helmholtz import helmholtz
+from orthel.helmholtz_decomposition import helmholtz_decomposition
 from orthel.mac_operators import (
     mac_divergence,
     mac_gradient,
@@ -27,7 +27,7 @@ def test_periodic_gradient_pure_potential(dtype, device):
     phi = torch.randn(3, 4, 5, dtype=dtype, device=device)
     facex, facey = mac_gradient(phi, (0.375, 0.25), bc)
 
-    psi, recovered_phi = helmholtz(
+    psi, recovered_phi = helmholtz_decomposition(
         facex,
         facey,
         lengths=(1.5, 1.25),
@@ -58,7 +58,7 @@ def test_wall_boundary_shapes(dtype, device):
     phi = torch.randn(3, 4, 5, dtype=dtype, device=device)
     facex, facey = mac_gradient(phi, (0.5, 0.25), bc)
 
-    psi, recovered_phi = helmholtz(
+    psi, recovered_phi = helmholtz_decomposition(
         facex,
         facey,
         lengths=(2.0, 1.25),
@@ -119,7 +119,9 @@ def test_recovers_random_streamfunction_and_potential(name, dtype, device):
     sx, sy = mac_vel_from_streamfunction(psi, spacings, bc)
     gx, gy = mac_gradient(phi, spacings, bc)
 
-    recovered_psi, recovered_phi = helmholtz(sx + gx, sy + gy, lengths=LENGTHS, bc=bc)
+    recovered_psi, recovered_phi = helmholtz_decomposition(
+        sx + gx, sy + gy, lengths=LENGTHS, bc=bc
+    )
 
     types = UniformGridSolver((ny, nx), LENGTHS, bc).boundary_types
     psi_tol = forward_tolerance(
@@ -147,7 +149,7 @@ def test_remainder_is_divergence_free_with_boundary_values(name, device):
     velx = _random((ny, nx + 1), real(device), 2, device=device)
     vely = _random((ny + 1, nx), real(device), 3, device=device)
 
-    _, phi = helmholtz(velx, vely, lengths=LENGTHS, bc=bc)
+    _, phi = helmholtz_decomposition(velx, vely, lengths=LENGTHS, bc=bc)
     gx, gy = mac_gradient(phi, spacings, bc)
     residual = mac_divergence(velx - gx, vely - gy, spacings, bc)
     divergence = mac_divergence(velx, vely, spacings, bc)
@@ -206,7 +208,9 @@ def test_analytic_decomposition_is_second_order(name, device):
         velx = velocity(y_cells[:, None], x_nodes[None, :])[0]
         vely = velocity(y_nodes[:, None], x_cells[None, :])[1]
 
-        recovered_psi, recovered_phi = helmholtz(velx, vely, lengths=LENGTHS, bc=bc)
+        recovered_psi, recovered_phi = helmholtz_decomposition(
+            velx, vely, lengths=LENGTHS, bc=bc
+        )
 
         exact_psi = psi(y_nodes[:, None], x_nodes[None, :])
         if py and px:
@@ -237,10 +241,10 @@ def test_helmholtz_gradcheck(name, device):
     vely = _random((2, ny if py else ny + 1, nx), torch.float64, 5, device=device)
 
     assert torch.autograd.gradcheck(
-        lambda u, v: helmholtz(u, v, lengths=LENGTHS, bc=bc),
+        lambda u, v: helmholtz_decomposition(u, v, lengths=LENGTHS, bc=bc),
         (velx.requires_grad_(), vely.requires_grad_()),
     )
     assert torch.autograd.gradgradcheck(
-        lambda u, v: helmholtz(u, v, lengths=LENGTHS, bc=bc),
+        lambda u, v: helmholtz_decomposition(u, v, lengths=LENGTHS, bc=bc),
         (velx.requires_grad_(), vely.requires_grad_()),
     )

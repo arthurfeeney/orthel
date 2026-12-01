@@ -11,7 +11,7 @@ from .mac_operators import face_shape, mac_curl, mac_divergence, mac_gradient
 from .uniform_grid_solver import UniformGridSolver
 
 
-def helmholtz(
+def helmholtz_decomposition(
     velx: torch.Tensor,
     vely: torch.Tensor,
     *,
