@@ -1,8 +1,8 @@
 """The ``"cpp"`` backend: orthel's C++ kernels as a ``torch.library`` op.
 
 The op ``orthel::dtt`` applies a named transform, or its transpose, along one
-dimension. Autograd uses the transpose (every transform is linear), and the
-fake implementation lets ``torch.compile`` trace through it.
+dimension, and its fake implementation lets ``torch.compile`` trace through it.
+:func:`apply_dtt` wraps it for every kind of differentiation and batching.
 """
 
 from __future__ import annotations
@@ -85,3 +85,39 @@ if AVAILABLE:
         return dtt(grad, ctx.dim, ctx.op, not ctx.transpose), None, None, None
 
     dtt.register_autograd(_backward, setup_context=_setup_context)
+
+    class _DttFunction(torch.autograd.Function):
+        """``dtt`` under autograd, forward-mode AD and ``torch.func`` transforms.
+
+        Every transform is linear: its tangent is the transform of the input's
+        tangent and its gradient the transpose applied to the output's.
+        """
+
+        @staticmethod
+        def forward(x, dim, op, transpose):
+            return dtt(x, dim, op, transpose)
+
+        @staticmethod
+        def setup_context(ctx, inputs, output):
+            _, ctx.dim, ctx.op, ctx.transpose = inputs
+
+        @staticmethod
+        def backward(ctx, grad):
+            grad = _DttFunction.apply(grad, ctx.dim, ctx.op, not ctx.transpose)
+            return grad, None, None, None
+
+        @staticmethod
+        def jvp(ctx, tangent, *_):
+            return _DttFunction.apply(tangent, ctx.dim, ctx.op, ctx.transpose)
+
+        @staticmethod
+        def vmap(info, in_dims, x, dim, op, transpose):
+            if in_dims[0] is None:
+                return _DttFunction.apply(x, dim, op, transpose), None
+            # Put the batch dimension first; the transformed one moves up by one.
+            x = x.movedim(in_dims[0], 0)
+            return _DttFunction.apply(x, dim + 1, op, transpose), 0
+
+    def apply_dtt(x: torch.Tensor, dim: int, op: str, transpose: bool) -> torch.Tensor:
+        """Differentiable :func:`dtt`, also under ``torch.func`` transforms."""
+        return _DttFunction.apply(x, dim, op, transpose)

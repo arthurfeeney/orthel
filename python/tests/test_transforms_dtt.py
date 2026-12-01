@@ -180,6 +180,55 @@ def test_gradcheck(name, device):
     assert torch.autograd.gradcheck(inverse, (x,))
 
 
+@pytest.mark.float64
+@pytest.mark.parametrize("name", TRANSFORMS)
+def test_forward_ad_and_batched_gradcheck(name, device):
+    # Forward-mode AD (jvp) and vmap over the gradients, for the transforms
+    # and their N-D form, in both orders of differentiation.
+    forward, inverse, *_ = TRANSFORMS[name]
+    family, type = name[:3], int(name[3])
+    x = random((4, 5), torch.float64, requires_grad=True, device=device)
+    checks = dict(
+        check_forward_ad=True, check_batched_grad=True, check_batched_forward_grad=True
+    )
+
+    for fn in (forward, inverse, lambda v: dtt(v, [name, name], dim=(0, 1))):
+        assert torch.autograd.gradcheck(fn, (x,), **checks)
+        assert torch.autograd.gradgradcheck(
+            fn, (x,), check_fwd_over_rev=True, check_batched_grad=True
+        )
+    nd = dct if family == "dct" else dst
+    assert torch.autograd.gradcheck(lambda v: nd(v, type, dim=(0, 1)), (x,), **checks)
+
+
+@pytest.mark.parametrize("name", TRANSFORMS)
+def test_jacfwd_and_jacrev_are_the_transform_matrix(name, dtype, device):
+    forward, inverse, *_ = TRANSFORMS[name]
+    n = 6
+    x = random((n,), dtype, device=device)
+    for fn in (forward, inverse):
+        # Column j of the Jacobian is the transform of the unit vector e_j.
+        matrix = fn(torch.eye(n, dtype=dtype, device=device)).T
+        tol = transform_tolerance(dtype, n) * matrix.abs().max().item()
+        for jacobian in (torch.func.jacfwd(fn)(x), torch.func.jacrev(fn)(x)):
+            torch.testing.assert_close(jacobian, matrix, rtol=0, atol=tol)
+
+
+@pytest.mark.parametrize("name", TRANSFORMS)
+def test_vmap_matches_batched_call(name, dtype, device):
+    forward, *_ = TRANSFORMS[name]
+    x = random((4, 3, 9), dtype, device=device)
+
+    # One vmap over a middle dimension, and two nested over the leading ones.
+    single = torch.func.vmap(forward, in_dims=1)(x)
+    nested = torch.func.vmap(torch.func.vmap(forward))(x)
+    nd = torch.func.vmap(lambda v: dtt(v, [name, name], dim=(0, 1)), in_dims=2)(x)
+
+    assert_close_to(single, forward(x.movedim(1, 0)))
+    assert_close_to(nested, forward(x))
+    assert_close_to(nd, dtt(x.movedim(2, 0), [name, name], dim=(1, 2)))
+
+
 @pytest.mark.parametrize("name", TRANSFORMS)
 def test_does_not_modify_input(name, device):
     forward, inverse, *_ = TRANSFORMS[name]
