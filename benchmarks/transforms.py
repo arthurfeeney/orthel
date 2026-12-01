@@ -1,13 +1,14 @@
 """Time each transform on each backend.
 Since the fast transform (i.e, fast dct) are memory bound, the upper limit
 on their performance is a memory copy. So, benchmarks report memory copy
-times as well. Results are reported as a multiple of
-that copy.
+times as well. Results are reported as a multiple of that copy.
+
+``torch.fft.rfft`` along the same dimension is timed as a second baseline.
+This maps real-to-complex, so it writes ~2x as much data as a dct/dst.
 
 DCT-I and DST-I are timed on node-grid lengths (``n + 1`` and ``n - 1``
-points along the transformed dimension), the sizes the C++ recursions split
-all the way down. Pass ``--exact-sizes`` to time every transform on the
-same shape instead.
+points along the transformed dimension). Pass ``--exact-sizes`` to time
+every transform on the same shape instead.
 
 Examples:
 
@@ -68,6 +69,22 @@ class Case:
         return tuple(shape)
 
 
+def fft_library(device: str) -> str:
+    """The library ``torch.fft`` uses on ``device``, inferred from torch's build.
+
+    torch does not report it directly: on the CPU it uses MKL when built with
+    it and its bundled pocketfft otherwise.
+    """
+    kind = torch.device(device).type
+    if kind == "cpu":
+        return "MKL" if torch.backends.mkl.is_available() else "pocketfft"
+    if kind == "cuda":
+        return "hipFFT" if torch.version.hip else "cuFFT"
+    if kind == "mps":
+        return "MPSGraph"
+    return "unknown"
+
+
 def run(args: argparse.Namespace) -> list[dict]:
     """Time every op, backend, case and thread count."""
     timer = timer_for(args.device)
@@ -88,14 +105,19 @@ def run(args: argparse.Namespace) -> list[dict]:
     for threads in args.threads:
         for case in args.cases:
             copies: dict[tuple[int, ...], Timing] = {}
+            rffts: dict[tuple[int, ...], Timing] = {}
             for op in args.ops:
                 shape = case.shape_for(op, args.exact_sizes)
                 x = torch.randn(shape, dtype=dtype, generator=generator)
                 x = x.to(args.device)
                 if shape not in copies:
                     copies[shape] = time(torch.clone, x, threads)
+                    rffts[shape] = time(
+                        lambda t: torch.fft.rfft(t, dim=case.dim), x, threads
+                    )
                 copy = copies[shape].median
                 copy_std = copies[shape].std
+                rfft = rffts[shape]
                 fn = getattr(D, op)
                 row = {
                     "device": args.device,
@@ -108,6 +130,10 @@ def run(args: argparse.Namespace) -> list[dict]:
                     "copy_mean_ms": copies[shape].mean,
                     "copy_std_ms": copy_std,
                     "copy_GBps": 2 * x.nbytes / copy / 1e6,
+                    "rfft_ms": rfft.median,
+                    "rfft_mean_ms": rfft.mean,
+                    "rfft_std_ms": rfft.std,
+                    "rfft_x": rfft.median / copy,
                 }
                 for backend in args.backends:
                     keys = [f"{backend}_{k}" for k in ("ms", "mean_ms", "std_ms", "x")]
@@ -146,11 +172,15 @@ def print_tables(rows: list[dict], backends: list[str]) -> None:
             f"copy {ref['copy_ms']:.3f} ± {ref['copy_std_ms']:.3f} ms "
             f"({ref['copy_GBps']:.1f} GB/s)\n"
         )
-        header = ["op", "shape"] + [f"{b} (x copy)" for b in backends]
+        header = ["op", "shape", "rfft (x copy)"] + [f"{b} (x copy)" for b in backends]
         print("| " + " | ".join(header) + " |")
         print("|" + "---|" * len(header))
         for row in group:
-            cells = [row["op"], row["shape"]]
+            cells = [
+                row["op"],
+                row["shape"],
+                f"{row['rfft_x']:.1f}x ({row['rfft_ms']:.3f} ± {row['rfft_std_ms']:.3f} ms)",
+            ]
             for b in backends:
                 x, ms, std = row[f"{b}_x"], row[f"{b}_ms"], row[f"{b}_std_ms"]
                 cells.append(
@@ -246,7 +276,8 @@ def main(argv: list[str] | None = None) -> None:
     print(
         f"torch {torch.__version__}, {platform.platform()}, "
         f"{platform.processor() or platform.machine()}, "
-        f"device: {args.device}, backends: {', '.join(args.backends)}"
+        f"device: {args.device}, backends: {', '.join(args.backends)}, "
+        f"torch.fft: {fft_library(args.device)}"
     )
     rows = run(args)
     print_tables(rows, args.backends)
