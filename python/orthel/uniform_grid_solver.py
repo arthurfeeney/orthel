@@ -241,6 +241,30 @@ class UniformGridSolver:
         u = rhs.clone() if rhs.numel() == 0 else self._apply_inverse(rhs, dims)
         return self._add_known_points(u, f, bc, dims)
 
+    def norm(self) -> float:
+        """An upper bound on ``‖A‖_∞``: ``Σ_i 4 a_i / h_i² + |c|``.
+
+        ``A`` is the discrete operator on the unknowns. The bound is the
+        absolute row sum of an interior point, which makes it exact when
+        ``c ≤ 0`` and every axis has at least three points.
+        """
+        return sum(
+            4 * a / h**2 for a, h in zip(self.coefficients, self.spacings)
+        ) + abs(self.shift)
+
+    def condition_number(self) -> float:
+        """``max |λ| / min |λ|`` over the eigenvalues of ``A``.
+
+        The null mode the solver discards is left out. This is the 2-norm
+        condition number on cell grids. On node grids, Neumann walls make
+        ``A`` symmetric only in a norm that weights wall nodes by 1/2, which
+        changes the condition number by at most a factor of 2 per such axis.
+        """
+        magnitude = self._eigenvalues[~self._null_mode].abs()
+        if magnitude.numel() == 0:
+            return 1.0
+        return (magnitude.max() / magnitude.min()).item()
+
     def coords(
         self,
         *,
@@ -391,6 +415,7 @@ class UniformGridSolver:
             raise ValueError(
                 f"operator is singular: shift {self.shift} matches an eigenvalue"
             )
+        self._eigenvalues, self._null_mode = eigenvalues, null_mode
         return torch.where(null_mode, 0.0, 1.0 / eigenvalues)
 
     def _inv_eigenvalues_for(self, x: torch.Tensor) -> torch.Tensor:

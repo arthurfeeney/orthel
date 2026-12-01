@@ -20,7 +20,6 @@ import pytest
 import torch
 from bounds import real
 from orthel.boundary import Dirichlet, Neumann, Periodic
-from orthel.eigenvalues import second_difference_eigenvalues
 from orthel.uniform_grid_solver import UniformGridSolver
 
 pytestmark = pytest.mark.backends
@@ -131,34 +130,15 @@ def corner_difference(solver, psi, axis):
     return (psi.narrow(axis, 1, n) - psi.narrow(axis, 0, n)) / h
 
 
-def operator_norm(solver):
-    """``‖L‖_∞`` of the cell-centred Laplacian."""
-    return sum(4 / h**2 for h in solver.spacings)
-
-
-def smallest_nonzero_eigenvalue(solver):
-    total = torch.zeros((), dtype=torch.float64)
-    ndim = len(solver.shape)
-    for i, (n, h, bc) in enumerate(
-        zip(solver.shape, solver.spacings, solver.boundary_types)
-    ):
-        view = [1] * ndim
-        view[i] = -1
-        total = total + second_difference_eigenvalues(n, h, bc).reshape(view)
-    magnitude = total.abs()
-    return magnitude[magnitude > 0].min().item()
-
-
 def velocity_tolerance(solver, dtype, scale):
     """Error bound for a projected velocity of size ``scale``.
 
     A residual ``r`` in ``L p = D u*`` moves the velocity by ``G L⁻¹ r``, and
     ``‖G L⁻¹‖ = 1 / sqrt(λ_min)`` because ``L = -Gᵀ G``. The residual is at
     most ``eps ‖L‖ ‖p‖ ~ eps sqrt(‖L‖) ‖u*‖``, so the velocity error is
-    ``eps sqrt(‖L‖ / λ_min) ‖u*‖``.
+    ``eps sqrt(‖L‖ / λ_min) ‖u*‖ = eps sqrt(κ(L)) ‖u*‖``.
     """
-    ratio = operator_norm(solver) / smallest_nonzero_eigenvalue(solver)
-    return 10 * torch.finfo(dtype).eps * math.sqrt(ratio) * scale
+    return 10 * torch.finfo(dtype).eps * math.sqrt(solver.condition_number()) * scale
 
 
 def max_abs(faces):
@@ -195,7 +175,7 @@ def test_projection_is_divergence_free(case, dtype, device):
 
     # D u is the residual of L p = D u*, so it is bounded like a backward error.
     div_star = divergence(solver, u_star)
-    scale = operator_norm(solver) * p.abs().max() + div_star.abs().max()
+    scale = solver.norm() * p.abs().max() + div_star.abs().max()
     tolerance = 10 * torch.finfo(dtype).eps * scale
     div = divergence(solver, u).abs().max()
     assert div <= tolerance, f"max divergence {div:.2e} exceeds {tolerance:.2e}"
@@ -333,6 +313,6 @@ def test_channel_inflow_outflow(dtype, device):
     torch.testing.assert_close(u[0][0], profile, rtol=0, atol=0)
     torch.testing.assert_close(u[0][-1], profile, rtol=0, atol=0)
     div_star = divergence(solver, u_star)
-    scale = operator_norm(solver) * p.abs().max() + div_star.abs().max()
+    scale = solver.norm() * p.abs().max() + div_star.abs().max()
     tolerance = 10 * torch.finfo(dtype).eps * scale
     assert divergence(solver, u).abs().max() <= tolerance

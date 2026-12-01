@@ -3,7 +3,7 @@ import math
 
 import pytest
 import torch
-from bounds import condition_number, forward_tolerance, real, stencil_tolerance
+from bounds import forward_tolerance, real, stencil_tolerance
 from orthel.boundary import Dirichlet, Neumann, Periodic
 from orthel.uniform_grid_solver import UniformGridSolver
 from test_uniform_grid_solver import CASES, OPERATORS, apply_operator, random_bc
@@ -174,10 +174,9 @@ def test_quadratic_solution(bc, device):
     if has_null_mode(solver):
         error = remove_mean(solver, error)
     error = error.abs().max().item()
-    condition = condition_number(
-        solver.shape, solver.spacings, solver.boundary_types, coefficients=coefficients
+    tolerance = forward_tolerance(
+        torch.float64, solver.condition_number(), expected.abs().max().item()
     )
-    tolerance = forward_tolerance(torch.float64, condition, expected.abs().max().item())
     if not any("dirichlet" in b for b in solver.boundary_types):
         assert error <= tolerance, f"max error {error:.2e}"
     else:

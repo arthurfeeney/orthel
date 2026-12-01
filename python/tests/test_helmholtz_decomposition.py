@@ -4,10 +4,8 @@ import pytest
 import torch
 from bounds import (
     backward_tolerance,
-    condition_number,
     discretization_bound,
     forward_tolerance,
-    operator_norm,
     real,
 )
 from orthel.boundary import Dirichlet, Neumann, Periodic
@@ -40,10 +38,9 @@ def test_periodic_gradient_pure_potential(dtype, device):
     assert recovered_phi.dtype == dtype
     # Both are solves on the same grid: forward errors up to the condition
     # number times the backward error, relative to the size of phi.
-    spacings, periodic = (0.375, 0.25), (("periodic", "periodic"),) * 2
     scale = phi.abs().max().item()
-    cell = condition_number((4, 5), spacings, periodic)
-    node = condition_number((4, 5), spacings, periodic, grid="node")
+    cell = UniformGridSolver((4, 5), (1.5, 1.25), bc).condition_number()
+    node = UniformGridSolver((4, 5), (1.5, 1.25), bc, grid="node").condition_number()
     torch.testing.assert_close(
         psi, torch.zeros_like(psi), rtol=0, atol=forward_tolerance(dtype, node, scale)
     )
@@ -123,14 +120,13 @@ def test_recovers_random_streamfunction_and_potential(name, dtype, device):
         sx + gx, sy + gy, lengths=LENGTHS, bc=bc
     )
 
-    types = UniformGridSolver((ny, nx), LENGTHS, bc).boundary_types
+    psi_solver = UniformGridSolver((ny, nx), LENGTHS, bc, grid="node")
+    phi_solver = UniformGridSolver((ny, nx), LENGTHS, bc)
     psi_tol = forward_tolerance(
-        dtype,
-        condition_number((ny, nx), spacings, types, grid="node"),
-        psi.abs().max().item(),
+        dtype, psi_solver.condition_number(), psi.abs().max().item()
     )
     phi_tol = forward_tolerance(
-        dtype, condition_number((ny, nx), spacings, types), phi.abs().max().item()
+        dtype, phi_solver.condition_number(), phi.abs().max().item()
     )
     assert recovered_psi.shape == psi.shape
     torch.testing.assert_close(recovered_psi, psi, rtol=0, atol=psi_tol)
@@ -155,7 +151,7 @@ def test_remainder_is_divergence_free_with_boundary_values(name, device):
     divergence = mac_divergence(velx, vely, spacings, bc)
 
     # The residual of the Poisson solve for phi, bounded by its backward error.
-    norm = operator_norm(spacings)
+    norm = UniformGridSolver((ny, nx), LENGTHS, bc).norm()
     tolerance = backward_tolerance(real(device), norm, phi, divergence)
     assert residual.abs().max() <= tolerance
 

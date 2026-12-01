@@ -6,11 +6,9 @@ import torch
 from bounds import (
     SOLVE_FACTOR,
     backward_tolerance,
-    condition_number,
     discretization_bound,
     eps,
     forward_tolerance,
-    operator_norm,
     real,
 )
 from orthel.boundary import Dirichlet, Neumann, Periodic, parse_bc
@@ -278,6 +276,37 @@ SMALL_CASES = [((6,), (1.0,), (bc,)) for bc in AXIS_TYPES] + [
     ((4, 5), (1.0, 1.5), bc) for bc in itertools.product(AXIS_TYPES, repeat=2)
 ]
 WALL_TYPES = {"dirichlet": Dirichlet, "neumann": Neumann}
+
+
+SMALL_OPERATOR_CASES = [
+    (case, coefficients, shift)
+    for case in SMALL_CASES
+    for coefficients, shift in OPERATORS[len(case[0])]
+]
+
+
+@pytest.mark.parametrize("operator_case", SMALL_OPERATOR_CASES, ids=_operator_case_id)
+def test_norm_and_condition_number_match_dense_operator(operator_case):
+    # The dense operator comes from the stencil oracle applied to the identity.
+    (shape, lengths, bc), coefficients, shift = operator_case
+    solver = UniformGridSolver(
+        shape, lengths, bc, coefficients=coefficients, shift=shift
+    )
+    size = math.prod(shape)
+    identity = torch.eye(size, dtype=torch.float64).reshape(size, *shape)
+    zero_bc = [tuple(type(side)() for side in pair) for pair in solver.bc]
+    matrix = apply_operator(solver, identity, zero_bc).reshape(size, size).T
+
+    row_sums = matrix.abs().sum(dim=1).max().item()
+    assert solver.norm() >= row_sums * (1 - 1e-12)
+    if shift <= 0:
+        assert solver.norm() == pytest.approx(row_sums, rel=1e-12)
+
+    singular = torch.linalg.svdvals(matrix)
+    if shift == 0 and not any("dirichlet" in b for b in solver.boundary_types):
+        singular = singular[:-1]  # the null mode the solver discards
+    expected = (singular[0] / singular[-1]).item()
+    assert solver.condition_number() == pytest.approx(expected, rel=1e-9)
 
 
 def _solve_with_values(solver):
@@ -574,7 +603,7 @@ def test_solution_satisfies_node_stencil(name, dtype, device):
 
     residual, wall_error = node_residual(solver, u, f)
     assert u.shape == f.shape and u.dtype == dtype
-    norm = operator_norm(solver.spacings, solver.coefficients, solver.shift)
+    norm = solver.norm()
     assert residual.abs().max() <= backward_tolerance(dtype, norm, u, f)
     assert wall_error <= 10 * torch.finfo(dtype).eps
 
@@ -592,7 +621,7 @@ def test_tensor_boundary_values_and_batch(device):
     u = solver(f)
 
     residual, wall_error = node_residual(solver, u, f)
-    norm = operator_norm(solver.spacings)
+    norm = solver.norm()
     assert residual.abs().max() <= backward_tolerance(real(device), norm, u, f)
     assert wall_error == 0
     torch.testing.assert_close(u[:, 0], g.expand(2, -1))
@@ -608,10 +637,9 @@ def test_null_space_gives_solution_up_to_constant(name, device):
 
     offset = recovered - u
     offset = offset - offset.mean(dim=(-2, -1), keepdim=True)
-    condition = condition_number(
-        solver.shape, solver.spacings, solver.boundary_types, grid="node"
+    tolerance = forward_tolerance(
+        real(device), solver.condition_number(), u.abs().max().item()
     )
-    tolerance = forward_tolerance(real(device), condition, u.abs().max().item())
     assert offset.abs().max() <= tolerance
 
 
@@ -755,6 +783,6 @@ def test_small_grids_satisfy_node_stencil(shape, axes, shift, device):
 
     residual, wall_error = node_residual(solver, u, f)
     error = residual.abs().max().item() if residual.numel() else 0.0
-    norm = operator_norm(solver.spacings, shift=shift)
+    norm = solver.norm()
     assert error <= backward_tolerance(real(device), norm, u, f)
     assert wall_error <= SOLVE_FACTOR * eps(real(device)) * max(1.0, u.abs().max())

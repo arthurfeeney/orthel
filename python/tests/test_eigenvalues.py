@@ -1,6 +1,6 @@
 import pytest
 import torch
-from bounds import eps, operator_norm, real, transform_tolerance
+from bounds import eps, real, transform_tolerance
 from orthel.eigenvalues import second_difference_eigenvalues
 from orthel.transforms.dtt import idct1, idct2, idct3, idct4, idst1, idst2, idst3, idst4
 
@@ -35,11 +35,11 @@ def assert_eigenpairs(matrix, vectors, lam, h, dtype):
     """``A v = λ v`` on the CPU in float64, within the eigenvectors' rounding.
 
     The vectors come from a fast transform in ``dtype`` (error O(eps log n)),
-    amplified by at most ``‖A‖``.
+    amplified by at most ``‖A‖_∞ = 4 / h²``.
     """
     vectors, lam = vectors.cpu().to(matrix.dtype), lam.cpu().to(matrix.dtype)
     n = vectors.shape[0]
-    tol = transform_tolerance(dtype, n) * operator_norm((h,)) * vectors.abs().max()
+    tol = transform_tolerance(dtype, n) * 4 / h**2 * vectors.abs().max()
     torch.testing.assert_close(matrix @ vectors, vectors * lam, rtol=0, atol=tol)
 
 
@@ -83,8 +83,8 @@ def test_eigenvalues_are_spectrum_of_matrix(bc, device):
     lam = second_difference_eigenvalues(n, h, bc, dtype=dtype, device=device)
     expected = torch.linalg.eigvalsh(second_difference_matrix(n, h, bc))
 
-    # Each eigenvalue is a few operations on numbers up to ‖A‖.
-    tol = 10 * eps(dtype) * operator_norm((h,))
+    # Each eigenvalue is a few operations on numbers up to ‖A‖_∞ = 4 / h².
+    tol = 10 * eps(dtype) * 4 / h**2
     torch.testing.assert_close(
         lam.cpu().double().sort().values, expected.sort().values, rtol=0, atol=tol
     )

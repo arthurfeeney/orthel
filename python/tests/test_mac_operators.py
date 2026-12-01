@@ -5,7 +5,6 @@ import torch
 from bounds import (
     backward_tolerance,
     discretization_bound,
-    operator_norm,
     real,
     stencil_tolerance,
 )
@@ -274,7 +273,7 @@ def test_divergence_of_gradient_inverts_solver(name, dtype, device):
     result = mac_divergence(facex, facey, solver.spacings, bc)
 
     # D G phi - f is the residual of the solve, bounded by its backward error.
-    tolerance = backward_tolerance(dtype, operator_norm(solver.spacings), phi, f)
+    tolerance = backward_tolerance(dtype, solver.norm(), phi, f)
     torch.testing.assert_close(result, f, rtol=0, atol=tolerance)
 
 
