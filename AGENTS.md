@@ -56,6 +56,10 @@ uv build
 `CMakeLists.txt` or `pyproject.toml` change; a C++ compiler and CMake are
 needed. New C++ transforms must match the `"torch"` backend.
 
+Before adding or changing an extension op, read `.agents/extensions.md`: how
+to wrap it in a `torch.autograd.Function` so autograd, forward-mode AD,
+`torch.func` and `torch.compile` all work.
+
 Docstrings in `python/orthel/` use Google style (`Args:`, `Returns:`,
 `Raises:`), checked by ruff's pydocstyle rules with the Google convention.
 Tests and examples are exempt.
