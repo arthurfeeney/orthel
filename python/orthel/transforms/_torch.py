@@ -40,7 +40,8 @@ def idct2(x: torch.Tensor, dim: int = -1) -> torch.Tensor:
     dim = _normalize_dim(x, dim)
     n = x.shape[dim]
     k = _index(x, dim).to(x.dtype)
-    weight = torch.where(k == 0, 0.5, 1.0)
+    weight = torch.ones_like(k)
+    weight.narrow(dim, 0, 1).fill_(0.5)
     z = x * weight * torch.exp(1j * math.pi * k / (2 * n))
     return 2 * torch.fft.ifft(z, n=2 * n, dim=dim).narrow(dim, 0, n).real
 

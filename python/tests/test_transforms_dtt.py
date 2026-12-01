@@ -104,6 +104,22 @@ def test_inverse_round_trip(name, n, dtype, device):
     assert_close_to(forward(inverse(x)), x)
 
 
+@pytest.mark.parametrize("name", TRANSFORMS)
+def test_float32_ignores_default_dtype(name, device):
+    # Constants built inside a transform must follow the input, not the global
+    # default dtype (which MPS cannot hold as float64).
+    forward, inverse, *_ = TRANSFORMS[name]
+    x = random((3, 8), torch.float32, device=device)
+    default = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        outputs = forward(x), inverse(x)
+    finally:
+        torch.set_default_dtype(default)
+
+    assert all(y.dtype == torch.float32 for y in outputs)
+
+
 @pytest.mark.parametrize(("name", "n"), defined(TRANSFORMS, [1, 5, 16]))
 def test_matches_definition(name, n, device):
     # Independent of SciPy: build the transform matrix from its definition, up
