@@ -295,8 +295,23 @@ def test_concurrent_python_threads_get_correct_results():
         assert (actual - want).abs().max() <= tol * want.abs().max()
 
 
-def _dct2_in_child(x):
-    return D.dct2(x, backend="cpp")
+# More than one, so the pool has workers on any machine.
+POOL_THREADS = 4
+
+
+def _cpp_dct2(x, threads):
+    out = torch.empty_like(x)
+    _cpp._dtt.dtt(x, out, x.dim() - 1, "dct2", False, threads)
+    return out
+
+
+def _cpp_dct2_in_forked_child(x):
+    # torch's own threads are not fork-safe on Linux, where they are GNU
+    # OpenMP's: a forked child that uses them, even to send back its result,
+    # hangs (GCC bug 58378). So torch runs serially here, as in PyTorch's
+    # DataLoader workers, and only orthel's pool runs threads.
+    torch.set_num_threads(1)
+    return _cpp_dct2(x, POOL_THREADS)
 
 
 @needs_cpp
@@ -306,9 +321,9 @@ def _dct2_in_child(x):
 )
 def test_forked_child_can_use_the_thread_pool():
     x = random((64, 4096))
-    expected = D.dct2(x, backend="cpp")  # starts the pool's workers here
+    expected = _cpp_dct2(x, POOL_THREADS)  # starts the pool's workers here
     with multiprocessing.get_context("fork").Pool(1) as pool:
-        actual = pool.apply_async(_dct2_in_child, (x,)).get(timeout=60)
+        actual = pool.apply_async(_cpp_dct2_in_forked_child, (x,)).get(timeout=60)
     assert torch.equal(actual, expected)
 
 
