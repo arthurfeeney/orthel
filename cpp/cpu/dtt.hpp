@@ -55,7 +55,7 @@
 #include <hwy/highway.h>
 
 #include "dtt_codelets.hpp"
-#include "thread_pool.h"
+#include "thread_pool.hpp"
 
 namespace orthel {
 

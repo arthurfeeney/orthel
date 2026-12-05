@@ -24,7 +24,7 @@ PyTorch autograd support, and work with `torch.compile` where practical.
   `orthel.transforms._dtt`. `module.cpp` holds the nanobind bindings;
   `cpp/cpu/` holds CPU-only code: the DCT/DST kernels (`dtt.hpp`, no FFT),
   their fixed-size codelets (`dtt_codelets.hpp`), both written with Highway
-  (fetched by CMake), and the thread pool they run on (`thread_pool.h`). The
+  (fetched by CMake), and the thread pool they run on (`thread_pool.hpp`). The
   C++ is C++20: use `<numbers>` for constants such as pi rather than
   hard-coding them. `cpp/config.hpp` detects the compiler, OS and hardware as
   `ORTHEL_*` macros; check those instead of raw compiler macros.
