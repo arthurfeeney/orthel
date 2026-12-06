@@ -16,7 +16,6 @@ by all threads.
 from __future__ import annotations
 
 import contextlib
-import functools
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
@@ -28,16 +27,17 @@ Backend = Literal["auto", "torch", "cpp", "metal"]
 _NAMES = get_args(Backend)
 
 
-@functools.cache
+# torch.compile calls the availability checks while tracing and keeps their answers,
+# rather than tracing through the caches behind them.
+@torch.compiler.assume_constant_result
 def _extension_available() -> bool:
     """Whether orthel was installed with its C++ extension."""
-    try:
-        from .transforms import _dtt  # noqa: F401
-    except ImportError:
-        return False
-    return True
+    from .transforms import _cpp
+
+    return _cpp.AVAILABLE
 
 
+@torch.compiler.assume_constant_result
 def _metal_available() -> bool:
     """Whether orthel's Metal kernels can run: an MPS device and the shader."""
     from .transforms import _metal

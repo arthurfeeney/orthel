@@ -3,9 +3,13 @@
 Uses a made-up operation, so it does not depend on any of orthel's own.
 """
 
+import warnings
+
 import orthel.backend
 import pytest
 import torch
+import torch._dynamo.utils
+from conftest import available_devices
 from orthel.backend import (
     Implementation,
     available_backends,
@@ -153,6 +157,30 @@ def test_auto_takes_first_supported_fast_implementation(x, expected):
 def test_auto_skips_unavailable_backends(monkeypatch):
     monkeypatch.setattr(orthel.backend, "_extension_available", lambda: False)
     assert dispatch(OP, torch.ones(4, dtype=torch.float64), 1.0)[0] == "torch"
+
+
+# an implementation for every backend, so "auto" asks each backend that runs on
+# the device whether it is available
+EVERY_BACKEND = tuple(
+    Implementation(backend=name, needs="any tensor", apply=lambda x: x + 1)
+    for name in ("metal", "cpp", "torch")
+)
+
+
+@pytest.mark.parametrize("device", available_devices())
+def test_auto_compiles_without_tracing_the_availability_checks(device, monkeypatch):
+    # dynamo warns about each cached function once per process, so a fresh record
+    # of its warnings lets this test see any, whatever ran before it
+    monkeypatch.setattr(torch._dynamo.utils, "warn_once_cache", set())
+    x = torch.ones(4, device=device)
+    torch._dynamo.reset()
+    compiled = torch.compile(
+        lambda t: dispatch(EVERY_BACKEND, t), fullgraph=True, backend="eager"
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert torch.equal(compiled(x), x + 1)
+    assert [str(w.message) for w in caught if "lru_cache" in str(w.message)] == []
 
 
 @needs_cpp
